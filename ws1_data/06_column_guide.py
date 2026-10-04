@@ -11,7 +11,7 @@ import datetime as dt
 import pandas as pd
 import pyarrow.parquet as pq
 
-from common import OUT, ROOT, TESTSET
+from common import OUT, TESTSET, WORK_DIR
 
 DESC = {
     "ccn": "Facility number (CMS Certification Number), cleaned: no trailing '.0', zero padded to 6 characters. Join key for all files.",
@@ -99,8 +99,9 @@ def main():
                 lines.append(f"| {c} | {d[c].dtype} | {filled:.0%} | {describe(c)} |")
             del d
         lines.append("")
-    (ROOT / "COLUMNS.md").write_text("\n".join(lines), encoding="utf-8")
-    print("Wrote", ROOT / "COLUMNS.md")
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    (WORK_DIR / "COLUMNS.md").write_text("\n".join(lines), encoding="utf-8")
+    print("Wrote", WORK_DIR / "COLUMNS.md")
 
 
 if __name__ == "__main__":

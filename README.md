@@ -8,7 +8,7 @@ Code for our MSc Business Analytics field lab (Nova SBE, Health Care, autumn 202
 | --- | --- |
 | Code | this repository, one folder per workstream |
 | Data (parquet) | Teams `04 Dataset` (`test_set/`, `shared_dataset/`) |
-| Figures, tables, notes | Teams `06 Workstreams/<your workstream>` |
+| Figures, tables, notes | Teams `06 Workstreams/WS2 results` etc. (create it when you need it) |
 | Methods, steps, checklist | your workstream document in Teams `06 Workstreams` |
 
 ## Setup (once, about 10 minutes)

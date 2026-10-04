@@ -19,7 +19,7 @@ RAW = WORK_DIR / "raw"               # downloaded CMS files, stay on your comput
 FSD = RAW / "fsd"                    # unzipped Full Statement of Deficiencies (.xlsx)
 INTERIM = WORK_DIR / "interim"       # intermediate parquet files, stay on your computer
 OUT = SHARED                         # shared dataset (5 parquet files)
-LOGS = DATA_DIR / "logs"
+LOGS = WORK_DIR / "logs"           # match rates and counts, stay on your computer
 
 TERRITORIES = ["PR", "GU", "VI", "MP", "AS"]
 HARM_LETTERS = list("GHIJKL")        # "actual harm" or worse
