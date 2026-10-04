@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import load_testset  # noqa: E402
+from config import load_testset, load_handover, save_handover  # noqa: E402
 
 ts = load_testset(columns=["ccn", "state", "sev", "harm", "lenient", "is_standard", "is_complaint", "len", "year"])
 print(ts.shape)
