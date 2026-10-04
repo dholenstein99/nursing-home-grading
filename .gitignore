@@ -1,0 +1,23 @@
+# Personal paths
+config_local.py
+
+# Data never goes into Git (it lives in the Teams folder "04 Dataset")
+data/
+*.parquet
+*.csv
+*.xlsx
+*.zip
+*.pdf
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

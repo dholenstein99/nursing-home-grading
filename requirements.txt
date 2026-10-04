@@ -1,0 +1,12 @@
+# Data
+pandas>=2.2
+numpy
+pyarrow>=14
+python-calamine
+openpyxl
+# Analysis
+scipy
+statsmodels
+scikit-learn
+shap
+matplotlib
