@@ -14,6 +14,8 @@ Commands (run from the repository root):
   python ws1_data/09_model_test.py run haiku --limit 5     quick test with 5 reports (checks key and output)
   python ws1_data/09_model_test.py run haiku               full test sample (Claude: batch, finishes within hours)
   python ws1_data/09_model_test.py status haiku            Claude only: is the batch done? fetches the results
+  python ws1_data/09_model_test.py cancel haiku            Claude only: stop a batch that is still running
+  python ws1_data/09_model_test.py run sonnet --groups handcheck,testset,negative   only some groups (cheaper)
   python ws1_data/09_model_test.py evaluate                compare all models, write model_test_results.xlsx
 
 Models: haiku, sonnet, ds-flash, ds-pro. Runs can be stopped and started again; finished reports are kept.
@@ -131,8 +133,10 @@ def save(model, rec):
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def todo(model, limit):
+def todo(model, limit, groups=None):
     s = pd.read_parquet(SAMPLE)
+    if groups:
+        s = s[s.group.isin(groups)]
     done = load_done(model)
     s = s[~s.rid.isin(done)]
     if limit:
@@ -205,6 +209,14 @@ def status_anthropic(model):
         save(model, rec)
         n += 1
     print(f"Saved {n:,} results to {RUNS / (model + '.jsonl')}. Failed ones can be sent again with: run {model}")
+
+
+def cancel_anthropic(model):
+    import anthropic
+    client = anthropic.Anthropic(api_key=key("ANTHROPIC_API_KEY"))
+    bid = (RUNS / f"{model}_batch.txt").read_text().strip()
+    b = client.messages.batches.cancel(bid)
+    print(f"Batch {bid}: {b.processing_status}, counts {b.request_counts}. Reports not processed yet are not billed.")
 
 
 def run_deepseek(model, s, workers=16):
@@ -403,9 +415,10 @@ def evaluate():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["prepare", "run", "status", "evaluate"])
+    ap.add_argument("command", choices=["prepare", "run", "status", "cancel", "evaluate"])
     ap.add_argument("model", nargs="?", choices=list(MODELS))
     ap.add_argument("--limit", type=int, default=0, help="only this many reports (quick test)")
+    ap.add_argument("--groups", default="", help="only these groups, e.g. handcheck,testset,negative")
     a = ap.parse_args()
     LM.mkdir(parents=True, exist_ok=True)
     if a.command == "prepare":
@@ -418,7 +431,9 @@ def main():
         sys.exit("Run 'prepare' first.")
     if a.command == "status":
         return status_anthropic(a.model)
-    s = todo(a.model, a.limit)
+    if a.command == "cancel":
+        return cancel_anthropic(a.model)
+    s = todo(a.model, a.limit, [g for g in a.groups.split(",") if g])
     if s.empty:
         print("Nothing left to do for this model.")
         return

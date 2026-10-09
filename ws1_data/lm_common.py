@@ -75,7 +75,9 @@ FACT_FORM = [
     ("injury_type", INJURY_TYPES,
      "The injury the resident suffered from the event described. If there are several, take the one that comes "
      "first in this list. head injury includes brain bleed, hematoma on the head and concussion. medication harm "
-     "includes bleeding, low or high blood sugar, overdose and oversedation. skin tear or laceration includes "
+     "includes bleeding, low or high blood sugar, overdose and oversedation. medication harm only if the "
+     "resident had a harmful effect (for example bleeding, low blood sugar, naloxone needed, a hospital stay); a "
+     "medication error without a described effect on the resident is none. skin tear or laceration includes "
      "abrasions. other includes dislocation, choking and hypothermia. none if the report describes no injury."),
     ("body_part", BODY_PARTS,
      "Where this injury is. not applicable if there is an injury without a body location (for example sepsis or "
@@ -143,5 +145,9 @@ def validate(answer: dict):
         if v not in values:
             return None, f"invalid value for {field}: {answer.get(field)!r}"
         out[field] = v
+    # Rule of the fact form, applied the same way to every model: without an injury, hospital stay or
+    # death there is nothing a care failure could have caused.
+    if out["injury_type"] == "none" and out["hospital"] != "yes" and out["death"] != "yes":
+        out["care_failure"] = "no"
     out["evidence"] = str(answer.get("evidence", ""))[:500]
     return out, None
