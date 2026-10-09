@@ -10,3 +10,6 @@ statsmodels
 scikit-learn
 shap
 matplotlib
+# Language model (WS1)
+anthropic
+openai

@@ -66,7 +66,7 @@ def hide_grade(text: str):
 
 # ---------- fact form ----------
 INJURY_TYPES = ["fracture", "head injury", "infection or sepsis", "pressure ulcer", "medication harm", "burn",
-                "skin tear, laceration or abrasion", "bruise", "other", "none"]
+                "skin tear or laceration", "bruise", "other", "none"]
 BODY_PARTS = ["hip", "leg", "arm or shoulder", "head or face", "spine or ribs", "sacrum or buttocks",
               "heel or foot", "multiple", "other", "not applicable", "none"]
 YES_NO = ["yes", "no", "unclear"]
@@ -75,8 +75,8 @@ FACT_FORM = [
     ("injury_type", INJURY_TYPES,
      "The injury the resident suffered from the event described. If there are several, take the one that comes "
      "first in this list. head injury includes brain bleed, hematoma on the head and concussion. medication harm "
-     "includes bleeding, low or high blood sugar, overdose and oversedation. other includes dislocation, choking "
-     "and hypothermia. none if the report describes no injury."),
+     "includes bleeding, low or high blood sugar, overdose and oversedation. skin tear or laceration includes "
+     "abrasions. other includes dislocation, choking and hypothermia. none if the report describes no injury."),
     ("body_part", BODY_PARTS,
      "Where this injury is. not applicable if there is an injury without a body location (for example sepsis or "
      "low blood sugar). none if there is no injury."),
@@ -90,5 +90,58 @@ FACT_FORM = [
     ("care_failure", YES_NO,
      "yes if the report links the injury or outcome to something staff did or failed to do (for example the care "
      "plan was not followed, a transfer was done by one person instead of two, an alarm was off). Every citation "
-     "is a deficiency, so the question is not whether there was a deficiency but whether it caused the injury."),
+     "is a deficiency, so the question is not whether there was a deficiency but whether it caused the injury. "
+     "Answer no if the report describes no injury and no hospital stay or death."),
 ]
+
+
+SEVERAL_RESIDENTS = ("If the report describes several residents, answer for the resident with the most serious "
+                     "injury (the injury type that comes first in the list).")
+UNCLEAR = "Use unclear when the report does not say it clearly. Do not guess."
+FIELDS = [f for f, _, _ in FACT_FORM]
+
+
+def system_prompt() -> str:
+    """Instructions for the model. The same text for every model and every report."""
+    lines = [
+        "You read the narrative of a citation from a US nursing home inspection report (CMS Form 2567).",
+        "Fill in a fact form about what happened to the resident. Record facts only, as written in the report.",
+        "Do not judge how serious the citation is and do not guess a grade.",
+        "",
+        "Rules:",
+        f"- {SEVERAL_RESIDENTS}",
+        f"- {UNCLEAR}",
+        "- Use only the allowed values, written exactly as below.",
+        "",
+        "Fields:",
+    ]
+    for field, values, text in FACT_FORM:
+        allowed = " | ".join(f'"{v}"' for v in values)
+        lines.append(f"- {field}, one of {allowed}: {text}")
+    lines.append("- evidence: copy the one sentence from the report that best supports injury_type and care_failure "
+                 "(at most 300 characters).")
+    lines += ["", "Answer with a json object and nothing else, for example:",
+              '{"injury_type": "fracture", "body_part": "hip", "fracture": "yes", "hospital": "yes", '
+              '"death": "no", "care_failure": "yes", "evidence": "Resident #1 fell during a one-person '
+              'transfer and sustained a right hip fracture."}']
+    return "\n".join(lines)
+
+
+def json_schema() -> dict:
+    props = {f: {"type": "string", "enum": v} for f, v, _ in FACT_FORM}
+    props["evidence"] = {"type": "string"}
+    return {"type": "object", "properties": props, "required": FIELDS + ["evidence"]}
+
+
+def validate(answer: dict):
+    """Return (clean answer, error or None). Values are lower-cased and checked against the allowed values."""
+    if not isinstance(answer, dict):
+        return None, "answer is not a json object"
+    out = {}
+    for field, values, _ in FACT_FORM:
+        v = str(answer.get(field, "")).strip().lower()
+        if v not in values:
+            return None, f"invalid value for {field}: {answer.get(field)!r}"
+        out[field] = v
+    out["evidence"] = str(answer.get("evidence", ""))[:500]
+    return out, None
