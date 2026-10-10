@@ -7,7 +7,7 @@ Run from the repository root:
     python ws3_drivers/01_coverage.py              # test set (default)
     python ws3_drivers/01_coverage.py --data full  # analysis_sample.parquet (about 18 Oct)
 
-Output: Teams 06 Workstreams/WS3 results/coverage_<test|full>.csv
+Output: Teams 06 Workstreams/WS3_Drivers/WS3 results/coverage_<test|full>.csv
 """
 import argparse
 
