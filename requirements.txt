@@ -13,3 +13,4 @@ matplotlib
 # Language model (WS1)
 anthropic
 openai
+python-docx

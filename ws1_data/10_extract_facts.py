@@ -1,4 +1,9 @@
-"""Step 10: the language model reads all selected reports and WS1 builds analysis_sample.parquet.
+"""Step 10: the language model reads all candidate reports and WS1 builds analysis_sample.parquet.
+
+Candidates: all F689, F686 and F760 citations since 2023 (no territories), 31,010 reports. Since 10 Oct 2026
+the model reads all of them (package 4.2, full run), not only the 18,001 that the selection rule of step 7
+kept, so that the same harm groups depend only on the facts. The column selected_by_rule shows which
+reports the rule had kept.
 
 Model: DeepSeek Flash (decision of 10 Oct 2026, see the change log of the analysis plan), with the same
 prompt, the same rules and the same settings as in the model test (reasoning off, temperature 0).
@@ -7,12 +12,12 @@ Commands (run from the repository root):
   python ws1_data/10_extract_facts.py run      read all reports of the selection (about 30 minutes); run again to retry failures
   python ws1_data/10_extract_facts.py build    build analysis_sample.parquet and save it into handover/
 
-Needs WORK_DIR/lm/selection.parquet (step 7) and DEEPSEEK_API_KEY in config_local.py.
+Needs WORK_DIR/lm/selection.parquet and left_out.parquet (step 7) and DEEPSEEK_API_KEY in config_local.py.
 Output:
   WORK_DIR/lm/main_run/ds-flash.jsonl   every answer with model name, tokens and time (keep it)
   WORK_DIR/lm/main_run/prompt.txt       the exact prompt used
-  handover/analysis_sample.parquet      one row per selected report: all test set columns, the fact columns,
-                                        same_harm_group and lenient (lenient only for G1 and G2 reports)
+  handover/analysis_sample.parquet      one row per candidate report: all test set columns, the fact columns,
+                                        same_harm_group, lenient (only for G1 and G2 reports) and selected_by_rule
 """
 import datetime as dt
 import json
@@ -28,7 +33,7 @@ import pandas as pd
 from common import HARM_LETTERS, OUT, log_count, log_rate, text_to_string  # noqa: E402  (puts the repository root on the path)
 import config_local  # noqa: E402
 from config import save_handover  # noqa: E402
-from lm_common import FIELDS, LM, system_prompt, validate  # noqa: E402
+from lm_common import FIELDS, LM, hide_grade, system_prompt, validate  # noqa: E402
 
 MODEL = "deepseek-flash"
 PRICE = dict(inp=0.30, hit=0.006, out=1.20)  # dollars per million tokens at peak; outside peak hours half
@@ -64,12 +69,26 @@ def rid_of(df):
     return df.ccn.astype(str) + "|" + df.eventid.astype(str) + "|" + df.tag.astype(str)
 
 
+def candidates():
+    """Reports the rule kept (selection) plus the ones it left out, both with grade sentences hidden."""
+    sel = pd.read_parquet(LM / "selection.parquet")
+    sel["selected_by_rule"] = True
+    lo = pd.read_parquet(LM / "left_out.parquet")
+    hidden = lo.text.fillna("").astype(str).map(hide_grade)
+    lo["text_hidden"], lo["n_hidden"] = hidden.str[0], hidden.str[1]
+    lo["len_hidden"] = lo.text_hidden.str.len()
+    lo["selected_by_rule"] = False
+    cols = ["ccn", "eventid", "tag", "text_hidden", "n_hidden", "len_hidden", "selected_by_rule"]
+    c = pd.concat([sel[cols], lo[cols]], ignore_index=True)
+    c["rid"] = rid_of(c)
+    return c
+
+
 def run():
     from openai import OpenAI
     client = OpenAI(api_key=key(), base_url="https://api.deepseek.com")
-    sel = pd.read_parquet(LM / "selection.parquet")
-    sel["rid"] = rid_of(sel)
-    todo = sel[~sel.rid.isin(done_ids())]
+    cand = candidates()
+    todo = cand[~cand.rid.isin(done_ids())]
     RUN.mkdir(parents=True, exist_ok=True)
     (RUN / "prompt.txt").write_text(system_prompt(), encoding="utf-8")
     if todo.empty:
@@ -121,8 +140,7 @@ def run():
 
 
 def build():
-    sel = pd.read_parquet(LM / "selection.parquet", columns=["ccn", "eventid", "tag", "n_hidden"])
-    sel["rid"] = rid_of(sel)
+    sel = candidates()[["rid", "n_hidden", "selected_by_rule"]]
     rows, cost = {}, 0.0
     for line in ANSWERS.read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
@@ -148,7 +166,7 @@ def build():
     a = t.merge(ins, on=["ccn", "eventid"], how="left").merge(fac, on="ccn", how="left")
     a["has_provider_info"] = a.has_provider_info.astype("boolean").fillna(False)
     a["has_resident_data"] = a.has_resident_data.astype("boolean").fillna(False)
-    a = a.merge(facts, on="rid", how="left").merge(sel[["rid", "n_hidden"]].rename(columns={"n_hidden": "lm_sentences_hidden"}),
+    a = a.merge(facts, on="rid", how="left").merge(sel.rename(columns={"n_hidden": "lm_sentences_hidden"}),
                                                    on="rid", how="left")
 
     # same harm groups from the facts only (analysis plan, section 2)
@@ -162,16 +180,19 @@ def build():
 
     front = ["ccn", "state", "eventid", "inspection_date", "year", "tag", "sev", "harm", "lenient", "same_harm_group",
              "is_standard", "is_complaint", "len"]
-    fact_cols = [f"fact_{f}" for f in FIELDS] + ["fact_any_unclear", "fact_evidence", "lm_model", "lm_time", "lm_sentences_hidden"]
+    fact_cols = [f"fact_{f}" for f in FIELDS] + ["fact_any_unclear", "fact_evidence", "lm_model", "lm_time",
+                                                 "lm_sentences_hidden", "selected_by_rule"]
     rest = [c for c in a.columns if c not in front + fact_cols + ["text", "rid"]]
     a = a[front + fact_cols + rest + ["text"]].sort_values(["state", "ccn", "eventid", "tag"]).reset_index(drop=True)
     save_handover(text_to_string(a), "analysis_sample")
 
     print("\nanalysis_sample.parquet")
-    log_count("Analysis sample rows (selection)", len(a))
+    log_count("Analysis sample rows (all candidates)", len(a))
+    log_count("Analysis sample rows kept by the selection rule", int(a.selected_by_rule.sum()))
     log_rate("Analysis sample rows with facts from the language model", int(a.fact_fracture.notna().sum()), len(a), "target at least 95%")
     for g in ["G1", "G2", "none"]:
-        log_count(f"Analysis sample same_harm_group = {g}", int((a.same_harm_group == g).sum()))
+        log_count(f"Analysis sample same_harm_group = {g}", int((a.same_harm_group == g).sum()),
+                  f"of these left out by the selection rule: {int(((a.same_harm_group == g) & ~a.selected_by_rule).sum())}")
     log_rate("Analysis sample rows with an unclear fact", int(a.fact_any_unclear.sum()), len(a))
     log_count("Language model main run cost (dollars)", round(cost, 2))
 
