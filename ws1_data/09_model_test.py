@@ -16,6 +16,7 @@ Commands (run from the repository root):
   python ws1_data/09_model_test.py status haiku            Claude only: is the batch done? fetches the results
   python ws1_data/09_model_test.py cancel haiku            Claude only: stop a batch that is still running
   python ws1_data/09_model_test.py run sonnet --groups handcheck,testset,negative   only some groups (cheaper)
+  python ws1_data/09_model_test.py add-set2                add hand check set 2 (30 new reports) to the test sample
   python ws1_data/09_model_test.py evaluate                compare all models, write model_test_results.xlsx
 
 Models: haiku, sonnet, ds-flash, ds-pro. Runs can be stopped and started again; finished reports are kept.
@@ -304,9 +305,15 @@ def fact_score(df):
     return pred
 
 
-def read_hand_answers():
+HAND_SETS = {  # group in the test sample: (key file, answers file, column prefix)
+    "handcheck": ("handcheck_key.parquet", "HandCheck_Answers.xlsx", "hand1"),    # set 1, development
+    "handcheck2": ("handcheck2_key.parquet", "HandCheck2_Answers.xlsx", "hand2"),  # set 2, go/no-go
+}
+
+
+def read_hand_answers(fname):
     from common import DATA_DIR
-    for p in [HANDCHECK / "HandCheck_Answers.xlsx", DATA_DIR.parent / "HandCheck" / "HandCheck_Answers.xlsx"]:
+    for p in [HANDCHECK / fname, DATA_DIR.parent / "HandCheck" / fname]:
         if p.exists():
             h = pd.read_excel(p, sheet_name="Answers", dtype=str)
             h = h[["hc_id"] + FIELDS].apply(lambda c: c.str.strip().str.lower() if c.name != "hc_id" else c)
@@ -315,11 +322,30 @@ def read_hand_answers():
     return None, None
 
 
+def add_set2():
+    """Add the 30 reports of hand check set 2 to the test sample (group handcheck2)."""
+    s = pd.read_parquet(SAMPLE)
+    if (s.group == "handcheck2").any():
+        sys.exit("Set 2 is already in the test sample.")
+    k = pd.read_parquet(LM / "handcheck2_key.parquet")[["hc_id", "ccn", "eventid", "tag"]]
+    sel = pd.read_parquet(LM / "selection.parquet")
+    grades = pd.read_parquet(OUT / "report_texts.parquet", columns=["ccn", "eventid", "tag", "sev"])
+    add = k.merge(sel, on=["ccn", "eventid", "tag"]).merge(grades, on=["ccn", "eventid", "tag"], how="left")
+    add = add[["ccn", "eventid", "tag", "state", "year", "sev", "text_hidden"]].assign(group="handcheck2")
+    start = int(s.rid.str[1:].astype(int).max()) + 1
+    add.insert(0, "rid", [f"r{start + i:05d}" for i in range(len(add))])
+    pd.concat([s, add], ignore_index=True).to_parquet(SAMPLE, index=False)
+    print(f"Added {len(add)} reports of set 2. Test sample now {len(s) + len(add):,} reports.")
+
+
 def evaluate():
     s = pd.read_parquet(SAMPLE)
     s["harm"] = s.sev.isin(list("GHIJKL"))
-    hc_key = pd.read_parquet(LM / "handcheck_key.parquet")[["hc_id", "ccn", "eventid", "tag"]]
-    hand, hand_path = read_hand_answers()
+    hands = {}
+    for grp, (keyf, ansf, pre) in HAND_SETS.items():
+        h, path = read_hand_answers(ansf)
+        if h is not None and (LM / keyf).exists():
+            hands[grp] = (pd.read_parquet(LM / keyf)[["hc_id", "ccn", "eventid", "tag"]], h, pre, path)
     rows, answers = [], {}
     for model in MODELS:
         done = load_done(model)
@@ -352,16 +378,16 @@ def evaluate():
         n = d[d.group == "negative"]
         if len(n):
             row["negative_no_injury"] = round(((n.injury_type == "none") & (n.fracture != "yes")).mean(), 3)
-        if hand is not None:
-            m = hc_key.merge(s[s.group == "handcheck"][["rid", "ccn", "eventid", "tag"]], on=["ccn", "eventid", "tag"])
+        for grp, (hc_key, hand, pre, _) in hands.items():
+            m = hc_key.merge(s[s.group == grp][["rid", "ccn", "eventid", "tag"]], on=["ccn", "eventid", "tag"])
             m = m.merge(a, on="rid").merge(hand, on="hc_id", suffixes=("", "_hand"))
             if len(m):
                 for f in FIELDS:
-                    row[f"hand_{f}"] = round((m[f] == m[f + "_hand"]).mean(), 3)
+                    row[f"{pre}_{f}"] = round((m[f] == m[f + "_hand"]).mean(), 3)
                 key4 = ["fracture", "hospital", "death", "care_failure"]
-                row["hand_reports_correct"] = int((m[key4].values == m[[k + "_hand" for k in key4]].values).all(axis=1).sum())
-                row["hand_reports_checked"] = len(m)
-                row["hand_field_accuracy"] = round(np.mean([(m[f] == m[f + "_hand"]).mean() for f in FIELDS]), 3)
+                row[f"{pre}_reports_correct"] = int((m[key4].values == m[[k + "_hand" for k in key4]].values).all(axis=1).sum())
+                row[f"{pre}_reports_checked"] = len(m)
+                row[f"{pre}_field_accuracy"] = round(np.mean([(m[f] == m[f + "_hand"]).mean() for f in FIELDS]), 3)
         rows.append(row)
     if not rows:
         sys.exit("No model results yet. Run a model first.")
@@ -392,14 +418,18 @@ def evaluate():
     # decision rule (fixed before the test): cheapest model that passes both thresholds and is at most
     # 3 percentage points below the best model in hand check field accuracy
     pick = "not decided yet (needs AUC and hand check)"
-    if "hand_reports_correct" in res and "auc_within_state" in res:
+    pre = "hand2" if "hand2_reports_correct" in res else "hand1"
+    if f"{pre}_reports_correct" in res and "auc_within_state" in res:
         pick = "no model meets the rule (see section Go/no-go in the WS1 document)"
-        ok = res[(res.auc_within_state >= 0.8) & (res.hand_reports_correct >= 27)]
+        n = res[f"{pre}_reports_checked"].max()
+        need = int(np.ceil(27 / 30 * n))
+        ok = res[(res.auc_within_state >= 0.8) & (res[f"{pre}_reports_correct"] >= need)]
         if len(ok):
-            best = res.hand_field_accuracy.max()
-            ok = ok[ok.hand_field_accuracy >= best - 0.03]
+            best = res[f"{pre}_field_accuracy"].max()
+            ok = ok[ok[f"{pre}_field_accuracy"] >= best - 0.03]
             if len(ok):
                 pick = ok.sort_values("cost_full_selection").iloc[0].model
+        pick = f"{pick} (rule applied to {pre}: at least {need} of {int(n)} reports correct)"
 
     path = LM / "model_test_results.xlsx"
     with pd.ExcelWriter(path) as xw:
@@ -408,14 +438,15 @@ def evaluate():
         dis.to_excel(xw, sheet_name="Disagreements", index=False)
     pd.set_option("display.width", 200)
     print(res.T.to_string(header=False))
-    print(f"\nHand check answers: {hand_path or 'not filled in yet'}")
+    for grp, (_, _, hpre, hpath) in hands.items():
+        print(f"Hand check {hpre}: {hpath}")
     print(f"Model by the decision rule: {pick}")
     print(f"Saved {path}")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["prepare", "run", "status", "cancel", "evaluate"])
+    ap.add_argument("command", choices=["prepare", "add-set2", "run", "status", "cancel", "evaluate"])
     ap.add_argument("model", nargs="?", choices=list(MODELS))
     ap.add_argument("--limit", type=int, default=0, help="only this many reports (quick test)")
     ap.add_argument("--groups", default="", help="only these groups, e.g. handcheck,testset,negative")
@@ -425,6 +456,8 @@ def main():
         return prepare()
     if a.command == "evaluate":
         return evaluate()
+    if a.command == "add-set2":
+        return add_set2()
     if not a.model:
         sys.exit("Name a model: haiku, sonnet, ds-flash or ds-pro")
     if not SAMPLE.exists():

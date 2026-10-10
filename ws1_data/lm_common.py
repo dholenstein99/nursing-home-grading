@@ -75,24 +75,29 @@ FACT_FORM = [
     ("injury_type", INJURY_TYPES,
      "The injury the resident suffered from the event described. If there are several, take the one that comes "
      "first in this list. head injury includes brain bleed, hematoma on the head and concussion. medication harm "
-     "includes bleeding, low or high blood sugar, overdose and oversedation. medication harm only if the "
-     "resident had a harmful effect (for example bleeding, low blood sugar, naloxone needed, a hospital stay); a "
-     "medication error without a described effect on the resident is none. skin tear or laceration includes "
-     "abrasions. other includes dislocation, choking and hypothermia. none if the report describes no injury."),
+     "is any harmful effect of a medication error on the resident, including a wrong or missed dose: for example "
+     "bleeding, low or high blood sugar, overdose, oversedation, withdrawal, or a worsening of the treated condition "
+     "(such as seizures, pain or psychiatric symptoms) that the report links to the error. A medication error "
+     "without a described effect on the resident is none. skin tear or laceration includes abrasions. other "
+     "includes dislocation, choking and hypothermia. none if the report describes no injury."),
     ("body_part", BODY_PARTS,
-     "Where this injury is. not applicable if there is an injury without a body location (for example sepsis or "
-     "low blood sugar). none if there is no injury."),
+     "Where this injury is. not applicable if there is an injury without a body location (for example sepsis, "
+     "low blood sugar or a medication effect). none if there is no injury."),
     ("fracture", YES_NO,
      "yes if the event described caused a new fracture that was confirmed (x-ray, diagnosis) or is clearly "
      "stated. Not a fracture from before, a suspected fracture that was not confirmed, or a risk of fracture."),
     ("hospital", YES_NO,
-     "yes if the resident went to the emergency room or was admitted to a hospital because of the event."),
+     "yes if the resident went to the emergency room or was admitted to a hospital because of the event or its "
+     "consequences. No if the resident was in hospital for another reason (the injury was only found or treated "
+     "there along the way) or was sent only for something practical such as a new IV line."),
     ("death", YES_NO,
      "yes if the resident died and the report links the death to the event."),
     ("care_failure", YES_NO,
      "yes if the report links the injury or outcome to something staff did or failed to do (for example the care "
      "plan was not followed, a transfer was done by one person instead of two, an alarm was off). Every citation "
      "is a deficiency, so the question is not whether there was a deficiency but whether it caused the injury. "
+     "If the injury existed before (for example a pressure ulcer present on admission), answer yes only if the "
+     "report says the failure made it worse or caused a new injury; otherwise no. "
      "Answer no if the report describes no injury and no hospital stay or death."),
 ]
 
