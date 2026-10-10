@@ -28,7 +28,7 @@ Run from the repository root:
 Output:
     04 Dataset/handover/bias_result_<test|full>.parquet  (model, term, odds_ratio, ci_low, ci_high,
         p_value, p_holm, n_used, plus role and label)
-    Teams 06 Workstreams/WS3 results/model_b_<test|full>.csv (the same table, readable in Excel)
+    Teams 06 Workstreams/WS3_Drivers/WS3 results/model_b_<test|full>.csv (the same table, readable in Excel)
 """
 import argparse
 import sys

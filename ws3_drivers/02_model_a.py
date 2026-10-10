@@ -20,7 +20,7 @@ Run from the repository root:
     python ws3_drivers/02_model_a.py              # test set (default)
     python ws3_drivers/02_model_a.py --data full  # analysis_sample.parquet (about 18 Oct)
 
-Output (Teams 06 Workstreams/WS3 results):
+Output (Teams 06 Workstreams/WS3_Drivers/WS3 results):
     model_a_auc_<data>.csv, model_a_shap_<data>.csv, model_a_drivers_<data>.png
 """
 import argparse
