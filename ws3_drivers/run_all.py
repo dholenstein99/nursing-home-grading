@@ -2,7 +2,7 @@
 
 Run from the repository root:
     python ws3_drivers/run_all.py              # test set: steps 1 to 4 (checks need the full data)
-    python ws3_drivers/run_all.py --data full  # full data: steps 1 to 4 plus all checks
+    python ws3_drivers/run_all.py --data full  # full data: steps 1 to 4, all checks and the bias figure
 
 Every step prints its numbers; tables and figures go to Teams 06 Workstreams/WS3_Drivers/WS3 results.
 Only the main Model B run writes the hand-over file bias_result_<test|full>.parquet.
@@ -34,6 +34,7 @@ def main():
             ["03_model_b.py", "--check", "rule_only"],
             ["03_model_b.py", "--check", "no_staffing"],
             ["03_model_b.py", "--group", "G2"],
+            ["05_figure_bias.py"],
         ]
     for step in steps:
         cmd = [sys.executable, str(HERE / step[0]), "--data", args.data] + step[1:]

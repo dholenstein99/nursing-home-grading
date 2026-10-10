@@ -10,6 +10,7 @@ Code for WS3 Drivers: gradient boosting with SHAP (Model A) and the bias test (M
 | 2 Model A (exploratory): gradient boosting, grouped 5-fold CV, AUC, SHAP | `python ws3_drivers/02_model_a.py` | `WS3_Drivers/WS3 results/model_a_auc_test.csv`, `model_a_shap_test.csv`, `model_a_drivers_test.png` |
 | 3 Model B (confirmatory bias test) | `python ws3_drivers/03_model_b.py` | `04 Dataset/handover/bias_result_test.parquet`, `WS3_Drivers/WS3 results/model_b_test.csv` |
 | 4 Check: Model B with the county share of Black residents (US Census ACS 5-year) | `python ws3_drivers/04_county_census.py` | `WS3_Drivers/WS3 results/acs_county_black_2024.csv`, `county_match_test.csv`, `model_b_county_test.csv` |
+| 5 Figure: bias test and all checks in one picture (after the checks) | `python ws3_drivers/05_figure_bias.py --data full` | `WS3_Drivers/WS3 results/bias_checks_full.png`, `bias_checks_full.csv` |
 
 Step 4 needs a free Census API key (https://api.census.gov/data/key_signup.html) in `config_local.py`: `CENSUS_KEY = "..."`. The county table is downloaded once and reused.
 
