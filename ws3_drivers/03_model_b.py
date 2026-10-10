@@ -25,7 +25,10 @@ Choices the plan leaves open (written in the chat with the team):
 
 Run from the repository root:
     python ws3_drivers/03_model_b.py              # test set (default)
-    python ws3_drivers/03_model_b.py --data full  # analysis_sample.parquet (about 18 Oct)
+    python ws3_drivers/03_model_b.py --data full  # analysis_sample.parquet, group G1
+    Checks (step 9; only a results table, no hand-over file):
+    python ws3_drivers/03_model_b.py --data full --check no_unclear | rule_only | no_staffing
+    python ws3_drivers/03_model_b.py --data full --group G2
 
 Output:
     04 Dataset/handover/bias_result_<test|full>.parquet  (model, term, odds_ratio, ci_low, ci_high,
@@ -40,8 +43,8 @@ import numpy as np
 import pandas as pd
 from statsmodels.stats.multitest import multipletests
 
-from ws3_common import (CONTROLS, add_black_top_quarter, build_drivers, fit_logit, load_data,
-                        results_dir, rows_for)
+from ws3_common import (add_black_top_quarter, add_run_args, build_drivers, controls_for,
+                        fit_logit, is_main_run, load_data, results_dir, rows_for, run_tag)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import save_handover  # noqa: E402
@@ -51,25 +54,25 @@ SECONDARY = {("B_top_quarter", "black_top_quarter"), ("B_hispanic", "hispanic_10
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data", choices=["test", "full"], default="test")
-    args = ap.parse_args()
+    args = add_run_args(argparse.ArgumentParser()).parse_args()
+    tag = run_tag(args)
+    controls = controls_for(args.check)
 
-    df = add_black_top_quarter(build_drivers(load_data(args.data)))
+    df = add_black_top_quarter(build_drivers(load_data(args.data, args.group, args.check)))
     n_all = len(df)
     race = df[df["black_10pp"].notna()].reset_index(drop=True)
-    print(f"Data: {args.data}. Citations {n_all:,}; with race data {len(race):,} "
+    print(f"Data: {tag}. Citations {n_all:,}; with race data {len(race):,} "
           f"({len(race) / n_all:.1%}); lenient in race sample {race.lenient.mean():.1%}")
 
     results = []
     specs = [
-        ("B_main", race, ["black_10pp"], ["black_10pp"] + CONTROLS),
+        ("B_main", race, ["black_10pp"], ["black_10pp"] + controls),
         ("B_top_quarter", race, ["black_top_quarter"], ["black_top_quarter"]),
         ("B_hispanic", race[race["hispanic_10pp"].notna()], ["black_10pp", "hispanic_10pp"],
          ["hispanic_10pp"]),
     ]
     for name, data, focal, report_terms in specs:
-        res, n_used, notes = fit_logit(data, focal, len(race))
+        res, n_used, notes = fit_logit(data, focal, len(race), controls)
         print(f"{name}: {notes}")
         results += rows_for(name, res, n_used, report_terms)
 
@@ -90,8 +93,9 @@ def main():
     print(show[["model", "label", "odds_ratio", "ci_low", "ci_high", "p_value", "p_holm", "n_used"]]
           .round(3).to_string(index=False))
 
-    save_handover(tab, f"bias_result_{args.data}")
-    out = results_dir() / f"model_b_{args.data}.csv"
+    if is_main_run(args):                                 # only the main run is a hand-over file
+        save_handover(tab, f"bias_result_{args.data}")
+    out = results_dir() / f"model_b_{tag}.csv"
     tab.to_csv(out, index=False)
     print(f"Saved {out}")
 

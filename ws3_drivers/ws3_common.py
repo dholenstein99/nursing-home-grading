@@ -64,18 +64,65 @@ LABELS = {
 }
 
 
-def load_data(which="test"):
-    """Citations with outcome and raw driver columns. which = "test" or "full"."""
+CHECKS = ["none", "no_unclear", "rule_only", "no_staffing"]
+
+
+def add_run_args(ap):
+    """Command line options shared by all WS3 scripts."""
+    ap.add_argument("--data", choices=["test", "full"], default="test",
+                    help="test = test set, full = analysis_sample.parquet")
+    ap.add_argument("--group", choices=["G1", "G2"], default="G1",
+                    help="full data only: same-harm group (G1 primary, G2 secondary)")
+    ap.add_argument("--check", choices=CHECKS, default="none",
+                    help="robustness check of the analysis plan (step 9): no_unclear = only reports "
+                         "without 'unclear' in the facts, rule_only = only reports kept by the "
+                         "selection rule, no_staffing = without nurse staffing and turnover")
+    return ap
+
+
+def run_tag(args):
+    """Suffix for output files: test, full, full_G2, full_rule_only, ..."""
+    tag = args.data
+    if args.data == "full" and args.group != "G1":
+        tag += f"_{args.group}"
+    if args.check != "none":
+        tag += f"_{args.check}"
+    return tag
+
+
+def is_main_run(args):
+    return args.group == "G1" and args.check == "none"
+
+
+def load_data(which="test", group="G1", check="none"):
+    """Citations with outcome and raw driver columns.
+
+    which = "test" (test set) or "full" (analysis_sample.parquet, rows of the same-harm `group`).
+    check = "no_unclear" / "rule_only" keep only the rows of that robustness check (full data only).
+    """
     cols = ID_COLS + ["lenient"] + list(RAW_COLS)
     if which == "test":
+        if check in ("no_unclear", "rule_only"):
+            raise SystemExit(f"--check {check} needs the language model facts: use --data full")
         df = config.load_testset(columns=cols)
     elif which == "full":
         df = config.load_handover("analysis_sample")
-        df = df[df["same_harm_group"] == "G1"]          # primary: fracture caused by a care failure
+        df = df[df["same_harm_group"] == group]
+        if check == "no_unclear":
+            df = df[~df["fact_any_unclear"].astype(bool)]
+        elif check == "rule_only":
+            df = df[df["selected_by_rule"].astype(bool)]
         df = df[cols]
     else:
         raise ValueError("which must be 'test' or 'full'")
     return df.rename(columns=RAW_COLS).reset_index(drop=True)
+
+
+def controls_for(check):
+    """Model B controls; the no_staffing check drops nurse staffing and turnover (Aug 2026 snapshots)."""
+    if check == "no_staffing":
+        return [c for c in CONTROLS if c not in ("staffing_hprd", "turnover_10pp")]
+    return CONTROLS
 
 
 def build_drivers(df):

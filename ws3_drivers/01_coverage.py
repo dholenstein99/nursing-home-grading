@@ -5,7 +5,7 @@ Model B. Also the number of citations, homes and states.
 
 Run from the repository root:
     python ws3_drivers/01_coverage.py              # test set (default)
-    python ws3_drivers/01_coverage.py --data full  # analysis_sample.parquet (about 18 Oct)
+    python ws3_drivers/01_coverage.py --data full  # analysis_sample.parquet, group G1
 
 Output: Teams 06 Workstreams/WS3_Drivers/WS3 results/coverage_<test|full>.csv
 """
@@ -13,7 +13,7 @@ import argparse
 
 import pandas as pd
 
-from ws3_common import LABELS, build_drivers, load_data, results_dir
+from ws3_common import LABELS, add_run_args, build_drivers, load_data, results_dir, run_tag
 
 DRIVERS = ["black_10pp", "hispanic_10pp", "women_10pp", "avg_age", "dual_10pp", "dementia_10pp",
            "owner_non_profit", "chain", "beds_100", "staffing_hprd", "turnover_10pp",
@@ -21,11 +21,10 @@ DRIVERS = ["black_10pp", "hispanic_10pp", "women_10pp", "avg_age", "dual_10pp", 
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data", choices=["test", "full"], default="test")
-    args = ap.parse_args()
+    args = add_run_args(argparse.ArgumentParser()).parse_args()
+    tag = run_tag(args)
 
-    df = build_drivers(load_data(args.data))
+    df = build_drivers(load_data(args.data, args.group, args.check))
     race = df[df["black_10pp"].notna()]
 
     rows = []
@@ -35,7 +34,7 @@ def main():
                      "filled_race_subsample": round(race[c].notna().mean(), 3)})
     cov = pd.DataFrame(rows)
 
-    print(f"Data: {args.data}")
+    print(f"Data: {tag}")
     print(f"Citations {len(df):,}, homes {df.ccn.nunique():,}, states {df.state.nunique()}")
     print(f"With race data (Model B): {len(race):,} citations ({len(race) / len(df):.1%}), "
           f"{race.ccn.nunique():,} homes")
@@ -43,7 +42,7 @@ def main():
     print(f"Inspection types: {df.inspection_type.value_counts().to_dict()}")
     print(cov.to_string(index=False))
 
-    out = results_dir() / f"coverage_{args.data}.csv"
+    out = results_dir() / f"coverage_{tag}.csv"
     cov.to_csv(out, index=False)
     print(f"Saved {out}")
 

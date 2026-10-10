@@ -13,7 +13,9 @@ Code for WS3 Drivers: gradient boosting with SHAP (Model A) and the bias test (M
 
 Step 4 needs a free Census API key (https://api.census.gov/data/key_signup.html) in `config_local.py`: `CENSUS_KEY = "..."`. The county table is downloaded once and reused.
 
-Add `--data full` to run on `analysis_sample.parquet` (from about 18 Oct; primary sample G1).
+Add `--data full` to run on `analysis_sample.parquet` (primary sample G1).
+
+**Everything at once:** `python ws3_drivers/run_all.py --data full` runs steps 1 to 4 and all checks of the analysis plan (step 9): other model settings for Model A (`--settings deeper|shallower`), and Model B only on reports without "unclear" facts (`--check no_unclear`), only on rule-selected reports (`--check rule_only`), without staffing and turnover (`--check no_staffing`), and on the secondary sample G2 (`--group G2`). Check runs write only result tables, never the hand-over file.
 
 `ws3_common.py` holds the shared data preparation (driver columns, scaling, owner groups, inspection type, top-quarter definition, governor party from WS4's `state_table` once it exists). Choices the analysis plan leaves open are listed at the top of each script.
 

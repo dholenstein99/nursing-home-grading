@@ -23,7 +23,7 @@ config_local.py (never into this repository):
 
 Run from the repository root:
     python ws3_drivers/04_county_census.py              # test set (default)
-    python ws3_drivers/04_county_census.py --data full  # analysis_sample.parquet (about 18 Oct)
+    python ws3_drivers/04_county_census.py --data full  # analysis_sample.parquet, group G1
     python ws3_drivers/04_county_census.py --year 2023  # another ACS 5-year vintage (default 2024)
 
 Output (Teams 06 Workstreams/WS3_Drivers/WS3 results):
@@ -42,7 +42,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ws3_common import build_drivers, fit_logit, load_data, results_dir, rows_for
+from ws3_common import (add_run_args, build_drivers, controls_for, fit_logit, load_data,
+                        results_dir, rows_for, run_tag)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -60,6 +61,9 @@ OVERRIDES = {
     ("DC", "the district"): "districtofcolumbia",
     ("MN", "lake of  woods"): "lakeofthewoods",
     ("MN", "lake of woods"): "lakeofthewoods",
+    ("PA", "northumberlnd"): "northumberland",
+    ("LA", "e. baton rouge"): "eastbatonrouge",
+    ("NE", "scott bluff"): "scottsbluff",
     ("CT", "capitol"): "capitol",
     ("CT", "greater bridgeport"): "greaterbridgeport",
     ("CT", "lower ct river vly"): "lowerconnecticutrivervalley",
@@ -142,25 +146,25 @@ def match_counties(df, acs):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data", choices=["test", "full"], default="test")
+    ap = add_run_args(argparse.ArgumentParser())
     ap.add_argument("--year", type=int, default=2024, help="ACS 5-year vintage (2024 = 2020-2024)")
     args = ap.parse_args()
 
-    df = build_drivers(load_data(args.data))
+    tag = run_tag(args)
+    df = build_drivers(load_data(args.data, args.group, args.check))
 
     acs = get_acs(args.year)
     df = match_counties(df, acs)
 
     matched = df["county_fips"].notna()
-    print(f"Data: {args.data}, ACS 5-year {args.year}. County matched for {matched.sum():,} of "
+    print(f"Data: {tag}, ACS 5-year {args.year}. County matched for {matched.sum():,} of "
           f"{len(df):,} citations ({matched.mean():.1%}); {df.loc[matched, 'county_fips'].nunique():,} counties")
     miss = (df.loc[~matched, ["state", "county_raw"]].value_counts().rename("citations").reset_index())
     if len(miss):
         print("Not matched (state, county, citations):")
         print(miss.to_string(index=False))
     out = results_dir()
-    miss.to_csv(out / f"county_match_{args.data}.csv", index=False)
+    miss.to_csv(out / f"county_match_{tag}.csv", index=False)
 
     both = df[matched & df["black_pct"].notna()]
     r = np.corrcoef(both["black_pct"], both["county_black_pct"])[0, 1]
@@ -171,7 +175,7 @@ def main():
     race_rows = df[matched & df["black_10pp"].notna()].reset_index(drop=True)
     results = []
     for name, data in [("B_county_all", all_rows), ("B_county_race", race_rows)]:
-        res, n_used, notes = fit_logit(data, ["county_black_10pp"], len(data))
+        res, n_used, notes = fit_logit(data, ["county_black_10pp"], len(data), controls_for(args.check))
         print(f"{name}: {notes.replace('with race data', 'in this sample')}")
         results += rows_for(name, res, n_used, ["county_black_10pp"])
 
@@ -183,7 +187,7 @@ def main():
     tab["corr_home_vs_county"] = r
     print("\nCounty check (odds ratio per 10 pp of the county share, 95% interval):")
     print(tab[["model", "odds_ratio", "ci_low", "ci_high", "p_value", "n_used"]].round(3).to_string(index=False))
-    path = out / f"model_b_county_{args.data}.csv"
+    path = out / f"model_b_county_{tag}.csv"
     tab.to_csv(path, index=False)
     print(f"Saved {path}")
 

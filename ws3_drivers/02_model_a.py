@@ -18,7 +18,9 @@ Choices the plan leaves open (written in the chat with the team):
 
 Run from the repository root:
     python ws3_drivers/02_model_a.py              # test set (default)
-    python ws3_drivers/02_model_a.py --data full  # analysis_sample.parquet (about 18 Oct)
+    python ws3_drivers/02_model_a.py --data full  # analysis_sample.parquet, group G1
+    python ws3_drivers/02_model_a.py --data full --settings deeper     # check: other settings
+    Further options: --group G2, --check no_unclear | rule_only | no_staffing
 
 Output (Teams 06 Workstreams/WS3_Drivers/WS3 results):
     model_a_auc_<data>.csv, model_a_shap_<data>.csv, model_a_drivers_<data>.png
@@ -36,12 +38,20 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
 
-from ws3_common import LABELS, add_governor_party, build_drivers, load_data, results_dir
+from ws3_common import (LABELS, add_governor_party, add_run_args, build_drivers, load_data,
+                        results_dir, run_tag)
 
 SEED = 42
 N_BOOT = 2000
-PARAMS = dict(learning_rate=0.05, max_iter=300, max_depth=3, min_samples_leaf=20,
-              l2_regularization=1.0, early_stopping=False, random_state=SEED)
+SETTINGS = {   # "default" is the main run; the others are the "other model settings" check (step 9)
+    "default": dict(learning_rate=0.05, max_iter=300, max_depth=3, min_samples_leaf=20,
+                    l2_regularization=1.0),
+    "deeper": dict(learning_rate=0.03, max_iter=600, max_depth=5, min_samples_leaf=10,
+                   l2_regularization=1.0),
+    "shallower": dict(learning_rate=0.1, max_iter=150, max_depth=2, min_samples_leaf=40,
+                      l2_regularization=1.0),
+}
+PARAMS = dict(SETTINGS["default"], early_stopping=False, random_state=SEED)
 FEATURES = ["black_10pp", "hispanic_10pp", "women_10pp", "avg_age", "dual_10pp", "dementia_10pp",
             "owner_non_profit", "owner_government", "chain", "beds_100", "staffing_hprd",
             "turnover_10pp", "type_complaint_only", "type_both", "year"]
@@ -95,18 +105,24 @@ def plot_importance(imp, auc_text, path):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data", choices=["test", "full"], default="test")
+    global PARAMS
+    ap = add_run_args(argparse.ArgumentParser())
+    ap.add_argument("--settings", choices=list(SETTINGS), default="default",
+                    help="model settings; deeper / shallower = the 'other model settings' check")
     args = ap.parse_args()
+    PARAMS = dict(SETTINGS[args.settings], early_stopping=False, random_state=SEED)
+    tag = run_tag(args) + ("" if args.settings == "default" else f"_{args.settings}")
 
-    df = build_drivers(load_data(args.data))
+    df = build_drivers(load_data(args.data, args.group, args.check))
     df, has_gov = add_governor_party(df)
     features = FEATURES + (["governor_democrat"] if has_gov else [])
+    if args.check == "no_staffing":
+        features = [f for f in features if f not in ("staffing_hprd", "turnover_10pp")]
 
     X = df[features].astype(float)
     y = df["lenient"].to_numpy()
     groups = df["ccn"].to_numpy()
-    print(f"Data: {args.data}. Citations {len(df):,}, homes {df.ccn.nunique():,}, "
+    print(f"Data: {tag}. Citations {len(df):,}, homes {df.ccn.nunique():,}, "
           f"lenient {y.mean():.1%}. Features: {len(features)}")
 
     oof, fold_auc = cross_validate(X, y, groups)
@@ -129,15 +145,15 @@ def main():
     print(imp[["label", "mean_abs_shap", "direction", "filled"]].round(3).to_string(index=False))
 
     out = results_dir()
-    pd.DataFrame({"data": args.data, "auc_oof": auc, "auc_ci_low": lo, "auc_ci_high": hi,
+    pd.DataFrame({"data": tag, "settings": args.settings, "auc_oof": auc, "auc_ci_low": lo, "auc_ci_high": hi,
                   "fold_aucs": "; ".join(f"{a:.4f}" for a in fold_auc), "n": len(df),
                   "n_homes": df.ccn.nunique(), "lenient_share": y.mean(),
-                  "governor_party_included": has_gov}, index=[0]).to_csv(out / f"model_a_auc_{args.data}.csv", index=False)
-    imp.to_csv(out / f"model_a_shap_{args.data}.csv", index=False)
-    plot_importance(imp, f"{args.data} data, n = {len(df):,}. Out-of-fold AUC {auc:.2f} "
-                         f"(95% interval {lo:.2f} to {hi:.2f}).", out / f"model_a_drivers_{args.data}.png")
-    print(f"Saved model_a_auc_{args.data}.csv, model_a_shap_{args.data}.csv, "
-          f"model_a_drivers_{args.data}.png in {out}")
+                  "governor_party_included": has_gov}, index=[0]).to_csv(out / f"model_a_auc_{tag}.csv", index=False)
+    imp.to_csv(out / f"model_a_shap_{tag}.csv", index=False)
+    plot_importance(imp, f"{tag} data, n = {len(df):,}. Out-of-fold AUC {auc:.2f} "
+                         f"(95% interval {lo:.2f} to {hi:.2f}).", out / f"model_a_drivers_{tag}.png")
+    print(f"Saved model_a_auc_{tag}.csv, model_a_shap_{tag}.csv, "
+          f"model_a_drivers_{tag}.png in {out}")
 
 
 if __name__ == "__main__":
