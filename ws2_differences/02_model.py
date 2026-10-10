@@ -1,0 +1,286 @@
+"""WS2 step 2: multilevel model, leniency scores and the ranked figure.
+
+Model (analysis plan, section 3):
+    harm ~ F-tag + inspection type + log(report length) + year + (1 | state)
+A logistic regression with a random intercept per state, fitted by maximum likelihood
+(numerical integration over the state effect). On the test set the F-tag is constant
+and drops out automatically.
+
+Choices the plan leaves open (also written in the chat with the team):
+  * year enters as a linear term (centred), log(length) is centred and scaled.
+  * Leniency score per state: LENIENT = POSITIVE. It is the NEGATIVE of the state effect,
+    in percentage points of the harm share against the average state
+    (average over all reports of P(harm | state effect) - P(harm | no state effect)).
+    Interval: 95% interval of the state effect given the fitted model (it does not include
+    the uncertainty of the model coefficients).
+  * Leniency score per report = predicted P(harm) WITHOUT the state effect minus the actual
+    outcome (1 = harm grade). Positive = milder than the facts suggest.
+  * leniency_third: strict / middle / lenient = thirds of all states by leniency score.
+
+Run from the repository root:
+    python ws2_differences/02_model.py              # test set (default)
+    python ws2_differences/02_model.py --data full  # analysis_sample.parquet (about 18 Oct)
+
+Output:
+  04 Dataset/handover/leniency_state_<test|full>.parquet and leniency_report_<test|full>.parquet
+  WORK_DIR/ws2_results/  ranked figure (png), model_summary.csv, state_table.csv
+  (copy the figure and tables to Teams, 06 Workstreams/WS2 results).
+"""
+import argparse
+import sys
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy import optimize, stats
+from scipy.special import expit, logsumexp
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config import load_testset, load_handover, save_handover, WORK_DIR  # noqa: E402
+
+MIN_CASES = 30                    # headline range uses states with at least this many cases
+OUT_DIR = WORK_DIR / "ws2_results"
+# Integration over the state effect: fine grid on a standard normal (stable also for states with many cases)
+NODES = np.linspace(-7, 7, 561)
+WEIGHTS = stats.norm.pdf(NODES)
+WEIGHTS = WEIGHTS / WEIGHTS.sum()
+
+
+# ----------------------------------------------------------------------------- data
+def load_data(which, drop_len=False, subset=None):
+    cols = ["ccn", "eventid", "tag", "state", "harm", "is_standard", "is_complaint", "len", "year"]
+    if which == "test":
+        df = load_testset(columns=cols)
+    else:
+        df = load_handover("analysis_sample")
+        df = df[df["same_harm_group"] == "G1"]          # primary: fracture caused by a care failure
+        df = df[cols]
+    df = df.dropna(subset=["state", "harm", "len", "year"]).copy()
+    df["harm"] = df["harm"].astype(bool).astype(int)
+    df["inspection_type"] = np.select(
+        [df.is_standard & ~df.is_complaint, ~df.is_standard & df.is_complaint, df.is_standard & df.is_complaint],
+        ["standard only", "complaint only", "both"], default="other")
+    return df.reset_index(drop=True)
+
+
+def design(df, drop_len=False):
+    """Fixed-effect design matrix X (with intercept) and column names."""
+    parts = {"intercept": np.ones(len(df))}
+    tags = sorted(df["tag"].astype(str).unique())
+    for t in tags[1:]:                                   # constant on the test set: nothing added
+        parts[f"tag_{t}"] = (df["tag"].astype(str) == t).astype(float).to_numpy()
+    parts["type_complaint_only"] = (df.inspection_type == "complaint only").astype(float).to_numpy()
+    parts["type_both"] = (df.inspection_type == "both").astype(float).to_numpy()
+    if not drop_len:
+        ll = np.log(df["len"].to_numpy(float))
+        parts["log_length_z"] = (ll - ll.mean()) / ll.std()
+    parts["year_centred"] = (df["year"] - df["year"].mean()).to_numpy(float)
+    names = list(parts)
+    return np.column_stack([parts[n] for n in names]), names
+
+
+# ----------------------------------------------------------------------------- model
+def _state_index(df):
+    states = np.array(sorted(df.state.unique()))
+    idx = pd.Categorical(df.state, categories=states).codes
+    return states, idx
+
+
+def loglik_by_state(params, X, y, idx, n_states):
+    """Marginal log-likelihood of each state: integral over the state effect u ~ N(0, sigma^2)."""
+    beta, log_sigma = params[:-1], params[-1]
+    sigma = np.exp(log_sigma)
+    eta = X @ beta                                       # (n,)
+    z = eta[:, None] + sigma * NODES[None, :]            # (n, K)
+    ll = -np.logaddexp(0, -z) * y[:, None] - np.logaddexp(0, z) * (1 - y)[:, None]
+    state_ll = np.zeros((n_states, len(NODES)))
+    np.add.at(state_ll, idx, ll)
+    return logsumexp(state_ll + np.log(WEIGHTS)[None, :], axis=1), state_ll
+
+
+def fit(X, y, idx, n_states):
+    def neg(params):
+        return -loglik_by_state(params, X, y, idx, n_states)[0].sum()
+    # start from the plain logistic fit
+    import statsmodels.api as sm
+    glm = sm.GLM(y, X, family=sm.families.Binomial()).fit()
+    start = np.append(glm.params, np.log(0.5))
+    res = optimize.minimize(neg, start, method="BFGS", options={"gtol": 1e-4, "maxiter": 1000})
+    res = optimize.minimize(neg, res.x, method="Nelder-Mead",
+                            options={"xatol": 1e-7, "fatol": 1e-9, "maxiter": 4000, "adaptive": True})
+    res = optimize.minimize(neg, res.x, method="BFGS", options={"gtol": 1e-3, "maxiter": 1000})
+    ll_glm = glm.llf                                     # likelihood of the model without a state effect
+    ll_mixed = -res.fun
+    # standard errors from a numerical Hessian (central differences)
+    from statsmodels.tools.numdiff import approx_hess
+    H = approx_hess(res.x, neg)
+    se = np.sqrt(np.diag(np.linalg.inv(H)))
+    grad_ok = np.abs(optimize.approx_fprime(res.x, neg, 1e-6)).max() < 0.05
+    res.success = bool(grad_ok)
+    return res.x, se, ll_mixed, ll_glm, res.success
+
+
+def state_posterior(params, X, y, idx, n_states, grid):
+    """Posterior of each state effect u on a grid (given the fitted coefficients)."""
+    beta, sigma = params[:-1], np.exp(params[-1])
+    eta = X @ beta
+    z = eta[:, None] + grid[None, :]
+    ll = -np.logaddexp(0, -z) * y[:, None] - np.logaddexp(0, z) * (1 - y)[:, None]
+    state_ll = np.zeros((n_states, len(grid)))
+    np.add.at(state_ll, idx, ll)
+    logpost = state_ll + stats.norm.logpdf(grid, 0, sigma)[None, :]
+    logpost -= logsumexp(logpost, axis=1, keepdims=True)
+    return np.exp(logpost)                               # (states, grid), rows sum to 1
+
+
+def summarise_states(params, X, y, idx, states, n_by_state):
+    sigma = np.exp(params[-1])
+    eta = X @ params[:-1]
+    grid = np.linspace(-6 * sigma, 6 * sigma, 1201)
+    post = state_posterior(params, X, y, idx, len(states), grid)
+    base = expit(eta).mean()                             # average state: no state effect
+    # average share over all reports as a function of u (population-averaged)
+    share_u = np.array([expit(eta + u).mean() for u in grid])
+    pp_u = (share_u - base) * 100                        # percentage points vs average state
+    cdf = np.cumsum(post, axis=1)
+
+    def q(p):
+        return np.array([grid[min(np.searchsorted(c, p), len(grid) - 1)] for c in cdf])
+
+    u_mean = post @ grid
+    lo_u, hi_u = q(0.025), q(0.975)
+    f = lambda u: np.interp(u, grid, pp_u)
+    f_share = lambda u: np.interp(u, grid, share_u)
+    out = pd.DataFrame({
+        "state": states,
+        "state_effect_logit": u_mean,
+        # lenient = positive: the negative of the state effect
+        "leniency_score": -f(u_mean),
+        "leniency_ci_low": -f(hi_u),
+        "leniency_ci_high": -f(lo_u),
+        "model_share": f_share(u_mean),
+        "model_ci_low": f_share(lo_u),
+        "model_ci_high": f_share(hi_u),
+    })
+    return out
+
+
+# ----------------------------------------------------------------------------- stats
+def wilson(k, n, level=0.95):
+    z = stats.norm.ppf(0.5 + level / 2)
+    p = k / n
+    c = (p + z**2 / (2 * n)) / (1 + z**2 / n)
+    h = z * np.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / (1 + z**2 / n)
+    return c - h, c + h
+
+
+def run(df, label, drop_len=False, save=True, quiet=False):
+    X, names = design(df, drop_len)
+    y = df["harm"].to_numpy(float)
+    states, idx = _state_index(df)
+    params, se, ll_m, ll_g, ok = fit(X, y, idx, len(states))
+    sigma = float(np.exp(params[-1]))
+    lr = max(0.0, 2 * (ll_m - ll_g))
+    p_lr = 0.5 * stats.chi2.sf(lr, 1)                    # boundary test: half chi-square(1)
+    icc = sigma**2 / (sigma**2 + np.pi**2 / 3)
+    mor = float(np.exp(np.sqrt(2 * sigma**2) * stats.norm.ppf(0.75)))
+    st = summarise_states(params, X, y, idx, states, None)
+
+    n = df.groupby("state").size().reindex(states).to_numpy()
+    k = df.groupby("state")["harm"].sum().reindex(states).to_numpy()
+    lo, hi = wilson(k, n)
+    st["n"] = n
+    st["harm_share"] = k / n
+    st["ci_low"], st["ci_high"] = lo, hi
+    big = st.n >= MIN_CASES
+    st["leniency_third"] = pd.qcut(st.leniency_score.rank(method="first"), 3,
+                                   labels=["strict", "middle", "lenient"]).astype(str)
+    # strict = lowest leniency scores
+    coef = pd.DataFrame({"term": names + ["log_sigma_state"], "estimate": params, "std_error": se})
+    coef["odds_ratio"] = np.exp(coef.estimate)
+    summary = {
+        "label": label, "n_reports": len(df), "n_states": len(states), "converged": ok,
+        "sigma_state_logit": sigma, "icc_latent": icc, "median_odds_ratio": mor,
+        "lr_chi2": lr, "lr_p_value": p_lr, "loglik_mixed": ll_m, "loglik_no_state": ll_g,
+        "headline_states": int(big.sum()),
+        "model_share_min": st.loc[big, "model_share"].min(), "model_share_max": st.loc[big, "model_share"].max(),
+        "model_share_p10": st.loc[big, "model_share"].quantile(0.10),
+        "model_share_p90": st.loc[big, "model_share"].quantile(0.90),
+    }
+    if not quiet:
+        print(f"\n=== {label}: {len(df):,} reports, {len(states)} states, converged = {ok}")
+        print(coef.round(3).to_string(index=False))
+        print(f"State SD (logit) = {sigma:.3f} | ICC (latent) = {icc:.3f} | median odds ratio = {mor:.2f}")
+        print(f"Likelihood ratio test of the state effect: chi2 = {lr:.1f}, p = {p_lr:.2g}")
+        print(f"Model-based harm share, states with n >= {MIN_CASES} ({int(big.sum())} states): "
+              f"{summary['model_share_min']:.0%} to {summary['model_share_max']:.0%} "
+              f"(10th to 90th percentile {summary['model_share_p10']:.0%} to {summary['model_share_p90']:.0%})")
+    # leniency per report: predicted P(harm) without the state effect minus the outcome
+    p0 = expit(X @ params[:-1])
+    rep = df[["ccn", "eventid", "tag"]].copy()
+    rep["leniency_score"] = p0 - y
+    return st, rep, coef, summary
+
+
+# ----------------------------------------------------------------------------- figure
+def make_figure(st, which, path):
+    d = st.sort_values("leniency_score").reset_index(drop=True)
+    fig, ax = plt.subplots(figsize=(8.5, 11))
+    ink, muted, blue, grey = "#1f2933", "#6b7280", "#2563eb", "#9ca3af"
+    for i, r in d.iterrows():
+        big = r.n >= MIN_CASES
+        c = blue if big else grey
+        ax.plot([r.leniency_ci_low, r.leniency_ci_high], [i, i], color=c, lw=1.6, solid_capstyle="round", zorder=2)
+        ax.plot(r.leniency_score, i, "o", ms=6, color=c, mec="white", mew=1, zorder=3)
+    ax.axvline(0, color=muted, lw=1, ls=(0, (3, 3)), zorder=1)
+    ax.set_yticks(range(len(d)))
+    ax.set_yticklabels([f"{s} ({n})" for s, n in zip(d.state, d.n)], fontsize=8, color=ink)
+    ax.set_xlabel("Leniency score: percentage points vs the average state\n"
+                  "← stricter (more harm grades)        milder (fewer harm grades) →", color=ink, fontsize=9)
+    ax.set_title("How differently states grade the same harm\n(fall with fracture), strict to lenient",
+                 loc="left", fontsize=12, color=ink)
+    for s in ("top", "right", "left"):
+        ax.spines[s].set_visible(False)
+    ax.spines["bottom"].set_color(grey)
+    ax.tick_params(axis="y", length=0)
+    ax.tick_params(axis="x", colors=muted)
+    ax.grid(axis="x", color="#e5e7eb", lw=0.8, zorder=0)
+    ax.set_axisbelow(True)
+    ax.set_ylim(len(d) - 0.2, -0.8)                      # strictest state at the top
+    ax.text(0.99, 0.01, f"Blue: states with at least {MIN_CASES} cases. Grey: fewer cases, pulled toward 0\n"
+            "by the model (n in brackets). Bars: 95% interval. Data: " + ("test set" if which == "test" else "full sample"),
+            transform=ax.transAxes, ha="right", va="bottom", fontsize=7.5, color=muted,
+            bbox=dict(fc="white", ec="none", pad=3))
+    fig.tight_layout()
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+
+
+# ----------------------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", choices=["test", "full"], default="test")
+    args = ap.parse_args()
+    df = load_data(args.data)
+    st, rep, coef, summary = run(df, f"main model ({args.data})")
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    cols = ["state", "n", "harm_share", "ci_low", "ci_high", "leniency_score", "leniency_ci_low",
+            "leniency_ci_high", "leniency_third", "model_share", "model_ci_low", "model_ci_high"]
+    st_out = st[cols].sort_values("leniency_score").reset_index(drop=True)
+    st_out.to_csv(OUT_DIR / f"state_table_{args.data}.csv", index=False)
+    coef.to_csv(OUT_DIR / f"model_coefficients_{args.data}.csv", index=False)
+    pd.Series(summary).to_csv(OUT_DIR / f"model_summary_{args.data}.csv", header=["value"])
+    make_figure(st, args.data, OUT_DIR / f"ranked_states_{args.data}.png")
+
+    save_handover(st_out, f"leniency_state_{args.data}")
+    save_handover(rep, f"leniency_report_{args.data}")
+    print(f"\nFigure and tables are in {OUT_DIR}. Copy them to Teams: 06 Workstreams/WS2 results.")
+    print("Sign convention: leniency_score positive = LENIENT (milder than the average state).")
+
+
+if __name__ == "__main__":
+    main()
