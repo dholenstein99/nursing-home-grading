@@ -250,7 +250,9 @@ def make_figure(st, which, path):
     ax.set_yticklabels([f"{s} ({n})" for s, n in zip(d.state, d.n)], fontsize=8, color=ink)
     ax.set_xlabel("Leniency score: percentage points vs the average state\n"
                   "← stricter (more harm grades)        milder (fewer harm grades) →", color=ink, fontsize=9)
-    ax.set_title("How differently states grade the same harm\n(fall with fracture), strict to lenient",
+    harm_label = ("hospital stay caused by a care failure, no fracture" if "G2" in which
+                  else "fracture caused by a care failure" if which.startswith("full") else "fall with fracture")
+    ax.set_title(f"How differently states grade the same harm\n({harm_label}), strict to lenient",
                  loc="left", fontsize=12, color=ink)
     for s in ("top", "right", "left"):
         ax.spines[s].set_visible(False)
@@ -260,9 +262,9 @@ def make_figure(st, which, path):
     ax.grid(axis="x", color="#e5e7eb", lw=0.8, zorder=0)
     ax.set_axisbelow(True)
     ax.set_ylim(len(d) - 0.2, -0.8)                      # strictest state at the top
-    ax.text(0.99, 0.01, f"Blue: states with at least {MIN_CASES} cases. Grey: fewer cases, pulled toward 0\n"
+    ax.text(0.99, 0.995, f"Blue: states with at least {MIN_CASES} cases. Grey: fewer cases, pulled toward 0\n"
             "by the model (n in brackets). Bars: 95% interval. Data: " + ("test set" if which == "test" else "full sample"),
-            transform=ax.transAxes, ha="right", va="bottom", fontsize=7.5, color=muted,
+            transform=ax.transAxes, ha="right", va="top", fontsize=7.5, color=muted,
             bbox=dict(fc="white", ec="none", pad=3))
     fig.tight_layout()
     fig.savefig(path, dpi=160)
