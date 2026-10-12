@@ -16,6 +16,9 @@ Choices the plan leaves open (also written in the chat with the team):
   * Leniency score per report = predicted P(harm) WITHOUT the state effect minus the actual
     outcome (1 = harm grade). Positive = milder than the facts suggest.
   * leniency_third: strict / middle / lenient = thirds of all states by leniency score.
+  * leniency_third_30plus (full files only): the same thirds among states with 30 or more cases.
+  * Full data: reference F-tag = most common tag (F689). --group G2 and --no-unclear are
+    secondary / robustness runs: they write tables and a figure but no hand-over files.
 
 Run from the repository root:
     python ws2_differences/02_model.py              # test set (default)
@@ -50,13 +53,16 @@ WEIGHTS = WEIGHTS / WEIGHTS.sum()
 
 
 # ----------------------------------------------------------------------------- data
-def load_data(which, drop_len=False, subset=None):
+def load_data(which, group="G1", drop_unclear=False):
     cols = ["ccn", "eventid", "tag", "state", "harm", "is_standard", "is_complaint", "len", "year"]
     if which == "test":
         df = load_testset(columns=cols)
     else:
-        df = load_handover("analysis_sample")
-        df = df[df["same_harm_group"] == "G1"]          # primary: fracture caused by a care failure
+        df = load_handover("analysis_sample", columns=cols + ["same_harm_group", "fact_any_unclear"])
+        # G1 (primary): fracture caused by a care failure. G2 (secondary): hospital stay caused by a care failure, no fracture.
+        df = df[df["same_harm_group"] == group]
+        if drop_unclear:                                 # robustness: drop reports with "unclear" in the fact columns
+            df = df[~df["fact_any_unclear"].astype(bool)]
         df = df[cols]
     df = df.dropna(subset=["state", "harm", "len", "year"]).copy()
     df["harm"] = df["harm"].astype(bool).astype(int)
@@ -69,7 +75,8 @@ def load_data(which, drop_len=False, subset=None):
 def design(df, drop_len=False):
     """Fixed-effect design matrix X (with intercept) and column names."""
     parts = {"intercept": np.ones(len(df))}
-    tags = sorted(df["tag"].astype(str).unique())
+    counts = df["tag"].astype(str).value_counts()
+    tags = [counts.index[0]] + sorted(t for t in counts.index[1:])   # reference = most common F-tag
     for t in tags[1:]:                                   # constant on the test set: nothing added
         parts[f"tag_{t}"] = (df["tag"].astype(str) == t).astype(float).to_numpy()
     parts["type_complaint_only"] = (df.inspection_type == "complaint only").astype(float).to_numpy()
@@ -199,6 +206,9 @@ def run(df, label, drop_len=False, save=True, quiet=False):
     st["leniency_third"] = pd.qcut(st.leniency_score.rank(method="first"), 3,
                                    labels=["strict", "middle", "lenient"]).astype(str)
     # strict = lowest leniency scores
+    st["leniency_third_30plus"] = None                   # thirds among states with >= MIN_CASES cases only
+    st.loc[big, "leniency_third_30plus"] = pd.qcut(st.loc[big, "leniency_score"].rank(method="first"), 3,
+                                                   labels=["strict", "middle", "lenient"]).astype(str)
     coef = pd.DataFrame({"term": names + ["log_sigma_state"], "estimate": params, "std_error": se})
     coef["odds_ratio"] = np.exp(coef.estimate)
     summary = {
@@ -263,21 +273,34 @@ def make_figure(st, which, path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", choices=["test", "full"], default="test")
+    ap.add_argument("--group", choices=["G1", "G2"], default="G1",
+                    help="same-harm group on the full data (G1 primary, G2 secondary)")
+    ap.add_argument("--no-unclear", action="store_true",
+                    help="robustness: drop reports with 'unclear' in the fact columns (full data)")
     args = ap.parse_args()
-    df = load_data(args.data)
-    st, rep, coef, summary = run(df, f"main model ({args.data})")
+    # The hand-over files are written only by the main run (G1, all reports).
+    main_run = args.data == "test" or (args.group == "G1" and not args.no_unclear)
+    tag = args.data if main_run else f"{args.data}_{args.group}" + ("_nounclear" if args.no_unclear else "")
+    df = load_data(args.data, args.group, args.no_unclear)
+    st, rep, coef, summary = run(df, f"model ({tag})")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     cols = ["state", "n", "harm_share", "ci_low", "ci_high", "leniency_score", "leniency_ci_low",
-            "leniency_ci_high", "leniency_third", "model_share", "model_ci_low", "model_ci_high"]
+            "leniency_ci_high", "leniency_third"]
+    if args.data == "full":
+        cols.append("leniency_third_30plus")
+    cols += ["model_share", "model_ci_low", "model_ci_high"]
     st_out = st[cols].sort_values("leniency_score").reset_index(drop=True)
-    st_out.to_csv(OUT_DIR / f"state_table_{args.data}.csv", index=False)
-    coef.to_csv(OUT_DIR / f"model_coefficients_{args.data}.csv", index=False)
-    pd.Series(summary).to_csv(OUT_DIR / f"model_summary_{args.data}.csv", header=["value"])
-    make_figure(st, args.data, OUT_DIR / f"ranked_states_{args.data}.png")
+    st_out.to_csv(OUT_DIR / f"state_table_{tag}.csv", index=False)
+    coef.to_csv(OUT_DIR / f"model_coefficients_{tag}.csv", index=False)
+    pd.Series(summary).to_csv(OUT_DIR / f"model_summary_{tag}.csv", header=["value"])
+    make_figure(st, tag, OUT_DIR / f"ranked_states_{tag}.png")
 
-    save_handover(st_out, f"leniency_state_{args.data}")
-    save_handover(rep, f"leniency_report_{args.data}")
+    if main_run:
+        save_handover(st_out, f"leniency_state_{args.data}")
+        save_handover(rep, f"leniency_report_{args.data}")
+    else:
+        print("\nRobustness / secondary run: no hand-over files written.")
     print(f"\nFigure and tables are in {OUT_DIR}. Copy them to Teams: 06 Workstreams/WS2 results.")
     print("Sign convention: leniency_score positive = LENIENT (milder than the average state).")
 
