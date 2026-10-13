@@ -17,7 +17,7 @@ Choices the plan leaves open (also written in the chat with the team):
     outcome (1 = harm grade). Positive = milder than the facts suggest.
   * leniency_third: strict / middle / lenient = thirds of all states by leniency score.
   * leniency_third_30plus (full files only): the same thirds among states with 30 or more cases.
-  * Full data: reference F-tag = most common tag (F689). --group G2 and --no-unclear are
+  * Full data: reference F-tag = most common tag (F689). --group G2, --no-unclear, --rule-selected and --year-cat are
     secondary / robustness runs: they write tables and a figure but no hand-over files.
 
 Run from the repository root:
@@ -53,16 +53,18 @@ WEIGHTS = WEIGHTS / WEIGHTS.sum()
 
 
 # ----------------------------------------------------------------------------- data
-def load_data(which, group="G1", drop_unclear=False):
+def load_data(which, group="G1", drop_unclear=False, rule_selected=False):
     cols = ["ccn", "eventid", "tag", "state", "harm", "is_standard", "is_complaint", "len", "year"]
     if which == "test":
         df = load_testset(columns=cols)
     else:
-        df = load_handover("analysis_sample", columns=cols + ["same_harm_group", "fact_any_unclear"])
+        df = load_handover("analysis_sample", columns=cols + ["same_harm_group", "fact_any_unclear", "selected_by_rule"])
         # G1 (primary): fracture caused by a care failure. G2 (secondary): hospital stay caused by a care failure, no fracture.
         df = df[df["same_harm_group"] == group]
         if drop_unclear:                                 # robustness: drop reports with "unclear" in the fact columns
             df = df[~df["fact_any_unclear"].astype(bool)]
+        if rule_selected:                                # robustness: only reports kept by the original selection rule
+            df = df[df["selected_by_rule"].astype(bool)]
         df = df[cols]
     df = df.dropna(subset=["state", "harm", "len", "year"]).copy()
     df["harm"] = df["harm"].astype(bool).astype(int)
@@ -84,7 +86,12 @@ def design(df, drop_len=False):
     if not drop_len:
         ll = np.log(df["len"].to_numpy(float))
         parts["log_length_z"] = (ll - ll.mean()) / ll.std()
-    parts["year_centred"] = (df["year"] - df["year"].mean()).to_numpy(float)
+    if df.attrs.get("year_cat"):                         # robustness: year as categories (first year = reference)
+        yrs = sorted(df["year"].unique())
+        for y in yrs[1:]:
+            parts[f"year_{int(y)}"] = (df["year"] == y).astype(float).to_numpy()
+    else:
+        parts["year_centred"] = (df["year"] - df["year"].mean()).to_numpy(float)
     names = list(parts)
     return np.column_stack([parts[n] for n in names]), names
 
@@ -279,11 +286,18 @@ def main():
                     help="same-harm group on the full data (G1 primary, G2 secondary)")
     ap.add_argument("--no-unclear", action="store_true",
                     help="robustness: drop reports with 'unclear' in the fact columns (full data)")
+    ap.add_argument("--rule-selected", action="store_true",
+                    help="robustness: only reports kept by the selection rule (selected_by_rule True)")
+    ap.add_argument("--year-cat", action="store_true",
+                    help="robustness: year as categories instead of one linear term")
     args = ap.parse_args()
     # The hand-over files are written only by the main run (G1, all reports).
-    main_run = args.data == "test" or (args.group == "G1" and not args.no_unclear)
-    tag = args.data if main_run else f"{args.data}_{args.group}" + ("_nounclear" if args.no_unclear else "")
-    df = load_data(args.data, args.group, args.no_unclear)
+    extra = args.no_unclear or args.rule_selected or args.year_cat
+    main_run = args.data == "test" or (args.group == "G1" and not extra)
+    tag = args.data if main_run else (f"{args.data}_{args.group}" + ("_nounclear" if args.no_unclear else "")
+                                      + ("_ruleselected" if args.rule_selected else "") + ("_yearcat" if args.year_cat else ""))
+    df = load_data(args.data, args.group, args.no_unclear, args.rule_selected)
+    df.attrs["year_cat"] = args.year_cat
     st, rep, coef, summary = run(df, f"model ({tag})")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
