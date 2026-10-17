@@ -18,6 +18,9 @@ Run from the repository root:
     python ws4_policies/02_fines.py --window 30          # check: fines linked within 30 days
     python ws4_policies/02_fines.py --data full          # analysis_sample, G1 (from about 20 Oct)
     python ws4_policies/02_fines.py --data full --group G2
+    python ws4_policies/02_fines.py --data full --thirds 30plus   # check: thirds among 30+ states
+    python ws4_policies/02_fines.py --data full --window 30
+State thirds always come from WS2's main file (leniency_state_<test|full>; on the full data G1).
 
 Output: Teams 06 Workstreams/WS4_Consequences_and_Policies/WS4 results/
     fines_groups_<tag>.csv, fines_effects_<tag>.csv, fines_<tag>.png
@@ -38,14 +41,24 @@ GRADE_LABELS = {True: "Harm grade (G-L)", False: "Below harm (A-F)"}
 THIRD_ORDER = ["strict", "middle", "lenient"]
 
 
-def load_citations(data, group):
+def load_citations(data, group, thirds="plan"):
     if data == "test":
         df = config.load_testset(columns=COLS)
     else:
         df = config.load_handover("analysis_sample")
         df = df[df["same_harm_group"] == group][COLS]
-    lev = config.load_handover(f"leniency_state_{data}", columns=["state", "leniency_third"])
+    # State thirds always come from WS2's main run (G1 on the full data), also for the G2 run.
+    col = "leniency_third" if thirds == "plan" else "leniency_third_30plus"
+    if thirds == "30plus" and data == "test":
+        raise SystemExit("--thirds 30plus needs leniency_state_full: use --data full")
+    lev = config.load_handover(f"leniency_state_{data}", columns=["state", col])
+    lev = lev.rename(columns={col: "leniency_third"})
     df = df.merge(lev, on="state", how="left", validate="many_to_one")
+    if thirds == "30plus":
+        n0 = len(df)
+        df = df[df["leniency_third"].notna()]
+        print(f"Check with thirds among states with 30+ cases: {df.state.nunique()} states, "
+              f"{len(df):,} of {n0:,} citations kept")
     if df["leniency_third"].isna().any():
         raise SystemExit("States without a leniency third: "
                          f"{sorted(df.loc[df.leniency_third.isna(), 'state'].unique())}")
@@ -200,7 +213,7 @@ def figure(groups_df, path, title):
         ax.tick_params(colors=ink, labelsize=8, length=0)
         ax.set_xlim(left=0)
         ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(
-            lambda v, _: f"{v:.0f}%" if scale == 100 else f"${v / 1000:.0f}k"))
+            lambda v, _, sc=scale: f"{v:.0f}%" if sc == 100 else f"${v / 1000:.0f}k"))
     axes[0].set_yticks(y, [f"{lab}  (n={n:,})" for lab, n in zip(labels, d.n)])
     fig.suptitle(title, fontsize=10, color=ink, x=0.01, ha="left")
     fig.text(0.01, 0.01, "Same harm only, inspections in the fines window (Aug 2023 to Jul 2026). "
@@ -215,13 +228,16 @@ def main():
     ap.add_argument("--data", choices=["test", "full"], default="test")
     ap.add_argument("--group", choices=["G1", "G2"], default="G1",
                     help="full data only: same-harm group (G1 primary, G2 secondary)")
+    ap.add_argument("--thirds", choices=["plan", "30plus"], default="plan",
+                    help="plan = leniency_third (all states); 30plus = check with leniency_third_30plus")
     ap.add_argument("--window", type=int, default=0,
                     help="days between inspection and fine (0 = same day as in WS1; check: 30)")
     args = ap.parse_args()
     tag = args.data + (f"_{args.group}" if args.data == "full" and args.group != "G1" else "")
     tag += f"_window{args.window}" if args.window else ""
+    tag += "_30plus" if args.thirds == "30plus" else ""
 
-    df = load_citations(args.data, args.group)
+    df = load_citations(args.data, args.group, args.thirds)
     df = df[df["in_penalty_window"].astype(bool)].reset_index(drop=True)
     df["has_fine"] = df["has_fine"].astype(bool)
     if args.window:
