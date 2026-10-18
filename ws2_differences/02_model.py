@@ -54,7 +54,7 @@ WEIGHTS = WEIGHTS / WEIGHTS.sum()
 
 
 # ----------------------------------------------------------------------------- data
-def load_data(which, group="G1", drop_unclear=False, rule_selected=False, period=None, cutoff=None):
+def load_data(which, group="G1", drop_unclear=False, rule_selected=False, period=None, cutoff=None, window=None, states=None):
     cols = ["ccn", "eventid", "tag", "state", "harm", "is_standard", "is_complaint", "len", "year"]
     if which == "test":
         df = load_testset(columns=cols)
@@ -70,7 +70,12 @@ def load_data(which, group="G1", drop_unclear=False, rule_selected=False, period
         if period:                                       # P1: before / after the cutoff date (inspection date)
             d = pd.to_datetime(df["inspection_date"])
             df = df[(d < pd.Timestamp(cutoff)) if period == "before" else (d >= pd.Timestamp(cutoff))]
+        if window:                                       # check: only inspections inside [start, end] (e.g. one year around the cutoff)
+            d = pd.to_datetime(df["inspection_date"])
+            df = df[(d >= pd.Timestamp(window[0])) & (d <= pd.Timestamp(window[1]))]
         df = df[cols]
+    if states is not None:                               # P2: only the given states (e.g. one frequency third)
+        df = df[df["state"].isin(states)]
     df = df.dropna(subset=["state", "harm", "len", "year"]).copy()
     df["harm"] = df["harm"].astype(bool).astype(int)
     df["inspection_type"] = np.select(
@@ -295,6 +300,32 @@ def make_figure(st, which, path):
 
 
 # ----------------------------------------------------------------------------- P1: before vs after
+def read_states(path, third=None):
+    """States for --states-file (None = all states). Optional filter on the column 'third'."""
+    if not path:
+        return None
+    t = pd.read_csv(path)
+    if "state" not in t.columns:
+        sys.exit("--states-file needs a column called 'state'")
+    if third:
+        if "third" not in t.columns:
+            sys.exit("--third needs a column called 'third' in the states file")
+        t = t[t["third"].astype(str) == third]
+    st = sorted(t["state"].astype(str).str.strip().unique())
+    if not st:
+        sys.exit("No states left after reading the states file")
+    return st
+
+
+def subset_tag(args):
+    tag = ""
+    if args.window:
+        tag += "_win" + args.window[0].replace("-", "") + "to" + args.window[1].replace("-", "")
+    if args.states_file:
+        tag += "_" + (args.third if args.third else Path(args.states_file).stem)
+    return tag
+
+
 def period_tag(period, cutoff):
     if not period:
         return ""
@@ -308,8 +339,8 @@ def run_periods(args):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     rows = {}
     for per in ("before", "after"):
-        tag = f"{args.data}_{args.group}{period_tag(per, args.cutoff)}"
-        df = load_data(args.data, args.group, args.no_unclear, args.rule_selected, per, args.cutoff)
+        tag = f"{args.data}_{args.group}{period_tag(per, args.cutoff)}{subset_tag(args)}"
+        df = load_data(args.data, args.group, args.no_unclear, args.rule_selected, per, args.cutoff, args.window, args.states)
         df.attrs["year_cat"] = args.year_cat
         st, rep, coef, summary = run(df, f"model ({tag})")
         st[["state", "n", "harm_share", "leniency_score", "leniency_ci_low", "leniency_ci_high",
@@ -333,7 +364,7 @@ def run_periods(args):
     test = pd.DataFrame({"cutoff": [args.cutoff], "log_sd_after_minus_before": [diff],
                          "ci_low": [diff - 1.96 * se], "ci_high": [diff + 1.96 * se], "se": [se], "z": [z], "p_value": [p],
                          "sd_ratio_after_vs_before": [np.exp(diff)]})
-    suffix = "" if args.cutoff == CUTOFF_P1 else f"_cut{args.cutoff.replace('-', '')}"
+    suffix = ("" if args.cutoff == CUTOFF_P1 else f"_cut{args.cutoff.replace('-', '')}") + subset_tag(args)
     comp.to_csv(OUT_DIR / f"period_comparison_{args.group}{suffix}.csv", index=False)
     test.to_csv(OUT_DIR / f"period_test_{args.group}{suffix}.csv", index=False)
     print(f"\n=== P1 before vs after {args.cutoff} ({args.group}) ===")
@@ -360,16 +391,25 @@ def main():
                     help="P1 (WS4): fit the model on inspections before / after the cutoff date (both = fit both and compare)")
     ap.add_argument("--cutoff", default=CUTOFF_P1,
                     help=f"cutoff date for --period (default {CUTOFF_P1}, the CMS guidance; use 2024-04-28 for the placebo check)")
+    ap.add_argument("--window-start", help="check: only inspections on or after this date (full data), e.g. 2024-04-28")
+    ap.add_argument("--window-end", help="check: only inspections on or before this date (full data), e.g. 2026-04-27")
+    ap.add_argument("--states-file", help="CSV with a column 'state' (two-letter codes): fit the model on these states only")
+    ap.add_argument("--third", help="with --states-file: keep only rows where the column 'third' equals this value (e.g. often)")
     args = ap.parse_args()
+    args.window = (args.window_start, args.window_end) if (args.window_start and args.window_end) else None
+    if bool(args.window_start) != bool(args.window_end):
+        sys.exit("Use --window-start and --window-end together")
+    args.states = read_states(args.states_file, args.third)
     if args.period == "both":
         return run_periods(args)
     # The hand-over files are written only by the main run (G1, all reports).
-    extra = args.no_unclear or args.rule_selected or args.year_cat or bool(args.period)
+    extra = args.no_unclear or args.rule_selected or args.year_cat or bool(args.period) or bool(args.window) or bool(args.states)
     main_run = args.data == "test" or (args.group == "G1" and not extra)
     tag = args.data if main_run else (f"{args.data}_{args.group}" + ("_nounclear" if args.no_unclear else "")
                                       + ("_ruleselected" if args.rule_selected else "") + ("_yearcat" if args.year_cat else "")
-                                      + period_tag(args.period, args.cutoff))
-    df = load_data(args.data, args.group, args.no_unclear, args.rule_selected, args.period, args.cutoff)
+                                      + period_tag(args.period, args.cutoff) + subset_tag(args))
+    df = load_data(args.data, args.group, args.no_unclear, args.rule_selected, args.period, args.cutoff,
+                   args.window, args.states)
     df.attrs["year_cat"] = args.year_cat
     st, rep, coef, summary = run(df, f"model ({tag})")
 

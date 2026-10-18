@@ -24,6 +24,10 @@ python ws2_differences/02_model.py --data full --group G2
 python ws2_differences/02_model.py --data full --no-unclear
 python ws2_differences/02_model.py --data full --rule-selected
 python ws2_differences/02_model.py --data full --year-cat
+python ws2_differences/02_model.py --data full --period both
+python ws2_differences/02_model.py --data full --period both --cutoff 2024-04-28
+python ws2_differences/02_model.py --data full --period both --window-start 2024-04-28 --window-end 2026-04-27
+python ws2_differences/02_model.py --data full --states-file thirds.csv --third often
 ```
 
 `--data test` uses the test set. `--data full` uses `analysis_sample` (31,010 citations; G1 = 3,749 reports, G2 = 5,378).
@@ -53,6 +57,8 @@ The main run (G1, full data, no extra flag) writes the handover files:
 - `leniency_state_full`
 - `leniency_report_full`
 
+`--period both` also writes `period_comparison_<group>.csv` and `period_test_<group>.csv`.
+
 Every run also writes, with a tag such as `full`, `full_G2`, `full_G1_nounclear`, `full_G1_ruleselected`, `full_G1_yearcat`:
 
 - `state_table_<tag>.csv`
@@ -70,8 +76,14 @@ Results go to `ws2_results` in the local work folder. Handover files go to the `
 | `--no-unclear` | Drop reports with unclear facts |
 | `--rule-selected` | Only reports with `selected_by_rule = True` |
 | `--year-cat` | Year as categories |
+| `--period before/after/both` | WS4 policy P1: fit before / after the cutoff (default 28 Apr 2025). `both` fits both and compares the state SD (test on log(SD)) |
+| `--cutoff DATE` | Cutoff for `--period`. Use 2024-04-28 for the placebo check |
+| `--window-start`, `--window-end` | Only inspections inside this window (e.g. one year before and after: 2024-04-28 to 2026-04-27) |
+| `--states-file FILE.csv` | Fit the model on the listed states only (column `state`). With `--third X`, keep only rows where column `third` is X. Used for WS4 policy P2 (inspection-frequency thirds) |
 
-Planned: hip fractures only, per inspection type, per year, per CMS region, without report length, and before/after 28 Apr 2025 once the P1/P2 method is agreed with WS4.
+Planned: hip fractures only, per inspection type, per year, per CMS region, without report length.
+
+`--period`, `--window-*`, `--states-file`, `--rule-selected` and `--group G2` can be combined. All of them write tables and a figure only, never hand-over files. State intervals for the SD and MOR use the model's own SE of log(SD).
 
 ## Notes
 
