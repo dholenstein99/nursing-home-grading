@@ -17,7 +17,7 @@ Choices the plan leaves open (also written in the chat with the team):
     outcome (1 = harm grade). Positive = milder than the facts suggest.
   * leniency_third: strict / middle / lenient = thirds of all states by leniency score.
   * leniency_third_30plus (full files only): the same thirds among states with 30 or more cases.
-  * Full data: reference F-tag = most common tag (F689). --group G2, --no-unclear, --rule-selected and --year-cat are
+  * Full data: reference F-tag = most common tag (F689). --group G2, --no-unclear, --rule-selected, --year-cat and --period are
     secondary / robustness runs: they write tables and a figure but no hand-over files.
 
 Run from the repository root:
@@ -44,6 +44,7 @@ from scipy.special import expit, logsumexp
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import load_testset, load_handover, save_handover, WORK_DIR  # noqa: E402
 
+CUTOFF_P1 = "2025-04-28"          # CMS guidance date (WS4 policy P1)
 MIN_CASES = 30                    # headline range uses states with at least this many cases
 OUT_DIR = WORK_DIR / "ws2_results"
 # Integration over the state effect: fine grid on a standard normal (stable also for states with many cases)
@@ -53,18 +54,22 @@ WEIGHTS = WEIGHTS / WEIGHTS.sum()
 
 
 # ----------------------------------------------------------------------------- data
-def load_data(which, group="G1", drop_unclear=False, rule_selected=False):
+def load_data(which, group="G1", drop_unclear=False, rule_selected=False, period=None, cutoff=None):
     cols = ["ccn", "eventid", "tag", "state", "harm", "is_standard", "is_complaint", "len", "year"]
     if which == "test":
         df = load_testset(columns=cols)
     else:
-        df = load_handover("analysis_sample", columns=cols + ["same_harm_group", "fact_any_unclear", "selected_by_rule"])
+        df = load_handover("analysis_sample", columns=cols + ["same_harm_group", "fact_any_unclear", "selected_by_rule",
+                                                              "inspection_date"])
         # G1 (primary): fracture caused by a care failure. G2 (secondary): hospital stay caused by a care failure, no fracture.
         df = df[df["same_harm_group"] == group]
         if drop_unclear:                                 # robustness: drop reports with "unclear" in the fact columns
             df = df[~df["fact_any_unclear"].astype(bool)]
         if rule_selected:                                # robustness: only reports kept by the original selection rule
             df = df[df["selected_by_rule"].astype(bool)]
+        if period:                                       # P1: before / after the cutoff date (inspection date)
+            d = pd.to_datetime(df["inspection_date"])
+            df = df[(d < pd.Timestamp(cutoff)) if period == "before" else (d >= pd.Timestamp(cutoff))]
         df = df[cols]
     df = df.dropna(subset=["state", "harm", "len", "year"]).copy()
     df["harm"] = df["harm"].astype(bool).astype(int)
@@ -131,7 +136,12 @@ def fit(X, y, idx, n_states):
     # standard errors from a numerical Hessian (central differences)
     from statsmodels.tools.numdiff import approx_hess
     H = approx_hess(res.x, neg)
-    se = np.sqrt(np.diag(np.linalg.inv(H)))
+    # A very rare F-tag that is always (or never) harm is perfectly predicted: its coefficient runs off
+    # (|estimate| > 10) and its Hessian row breaks the inversion. Such terms are left out of the
+    # inversion (their SE is NaN), so the SE of log(SD) and of the other terms stay valid.
+    keep = np.abs(res.x) < 10
+    se = np.full(len(res.x), np.nan)
+    se[keep] = np.sqrt(np.diag(np.linalg.inv(H[np.ix_(keep, keep)])))
     grad_ok = np.abs(optimize.approx_fprime(res.x, neg, 1e-6)).max() < 0.05
     res.success = bool(grad_ok)
     return res.x, se, ll_mixed, ll_glm, res.success
@@ -202,6 +212,10 @@ def run(df, label, drop_len=False, save=True, quiet=False):
     icc = sigma**2 / (sigma**2 + np.pi**2 / 3)
     mor = float(np.exp(np.sqrt(2 * sigma**2) * stats.norm.ppf(0.75)))
     st = summarise_states(params, X, y, idx, states, None)
+    # 95% interval of the state SD from the model's own standard error of log(SD) (no bootstrap)
+    se_log_sd = float(se[-1])
+    sd_lo, sd_hi = np.exp(params[-1] - 1.96 * se_log_sd), np.exp(params[-1] + 1.96 * se_log_sd)
+    mor_f = lambda sd: float(np.exp(np.sqrt(2 * sd**2) * stats.norm.ppf(0.75)))
 
     n = df.groupby("state").size().reindex(states).to_numpy()
     k = df.groupby("state")["harm"].sum().reindex(states).to_numpy()
@@ -220,7 +234,8 @@ def run(df, label, drop_len=False, save=True, quiet=False):
     coef["odds_ratio"] = np.exp(coef.estimate)
     summary = {
         "label": label, "n_reports": len(df), "n_states": len(states), "converged": ok,
-        "sigma_state_logit": sigma, "icc_latent": icc, "median_odds_ratio": mor,
+        "sigma_state_logit": sigma, "log_sigma_se": se_log_sd, "sigma_ci_low": sd_lo, "sigma_ci_high": sd_hi,
+        "icc_latent": icc, "median_odds_ratio": mor, "mor_ci_low": mor_f(sd_lo), "mor_ci_high": mor_f(sd_hi),
         "lr_chi2": lr, "lr_p_value": p_lr, "loglik_mixed": ll_m, "loglik_no_state": ll_g,
         "headline_states": int(big.sum()),
         "model_share_min": st.loc[big, "model_share"].min(), "model_share_max": st.loc[big, "model_share"].max(),
@@ -230,7 +245,8 @@ def run(df, label, drop_len=False, save=True, quiet=False):
     if not quiet:
         print(f"\n=== {label}: {len(df):,} reports, {len(states)} states, converged = {ok}")
         print(coef.round(3).to_string(index=False))
-        print(f"State SD (logit) = {sigma:.3f} | ICC (latent) = {icc:.3f} | median odds ratio = {mor:.2f}")
+        print(f"State SD (logit) = {sigma:.3f} (95% CI {sd_lo:.3f} to {sd_hi:.3f}) | ICC (latent) = {icc:.3f} | "
+              f"median odds ratio = {mor:.2f} (95% CI {mor_f(sd_lo):.2f} to {mor_f(sd_hi):.2f})")
         print(f"Likelihood ratio test of the state effect: chi2 = {lr:.1f}, p = {p_lr:.2g}")
         print(f"Model-based harm share, states with n >= {MIN_CASES} ({int(big.sum())} states): "
               f"{summary['model_share_min']:.0%} to {summary['model_share_max']:.0%} "
@@ -278,6 +294,56 @@ def make_figure(st, which, path):
     plt.close(fig)
 
 
+# ----------------------------------------------------------------------------- P1: before vs after
+def period_tag(period, cutoff):
+    if not period:
+        return ""
+    return f"_{period}" + ("" if cutoff == CUTOFF_P1 else f"_cut{cutoff.replace('-', '')}")
+
+
+def run_periods(args):
+    """Fit the same model before and after the cutoff (G1 main, full data) and compare the state spread."""
+    if args.data != "full":
+        sys.exit("--period needs --data full")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    rows = {}
+    for per in ("before", "after"):
+        tag = f"{args.data}_{args.group}{period_tag(per, args.cutoff)}"
+        df = load_data(args.data, args.group, args.no_unclear, args.rule_selected, per, args.cutoff)
+        df.attrs["year_cat"] = args.year_cat
+        st, rep, coef, summary = run(df, f"model ({tag})")
+        st[["state", "n", "harm_share", "leniency_score", "leniency_ci_low", "leniency_ci_high",
+            "model_share"]].sort_values("leniency_score").to_csv(OUT_DIR / f"state_table_{tag}.csv", index=False)
+        coef.to_csv(OUT_DIR / f"model_coefficients_{tag}.csv", index=False)
+        pd.Series(summary).to_csv(OUT_DIR / f"model_summary_{tag}.csv", header=["value"])
+        make_figure(st, tag, OUT_DIR / f"ranked_states_{tag}.png")
+        rows[per] = summary
+    b, a = rows["before"], rows["after"]
+    diff = np.log(a["sigma_state_logit"]) - np.log(b["sigma_state_logit"])
+    se = np.hypot(a["log_sigma_se"], b["log_sigma_se"])     # conservative: same states and homes in both periods
+    z = diff / se
+    p = 2 * stats.norm.sf(abs(z))
+    comp = pd.DataFrame({
+        "measure": ["n_reports", "n_states", "state_sd_logit", "sd_ci_low", "sd_ci_high",
+                    "median_odds_ratio", "mor_ci_low", "mor_ci_high"],
+        "before": [b["n_reports"], b["n_states"], b["sigma_state_logit"], b["sigma_ci_low"], b["sigma_ci_high"],
+                   b["median_odds_ratio"], b["mor_ci_low"], b["mor_ci_high"]],
+        "after": [a["n_reports"], a["n_states"], a["sigma_state_logit"], a["sigma_ci_low"], a["sigma_ci_high"],
+                  a["median_odds_ratio"], a["mor_ci_low"], a["mor_ci_high"]]})
+    test = pd.DataFrame({"cutoff": [args.cutoff], "log_sd_after_minus_before": [diff],
+                         "ci_low": [diff - 1.96 * se], "ci_high": [diff + 1.96 * se], "se": [se], "z": [z], "p_value": [p],
+                         "sd_ratio_after_vs_before": [np.exp(diff)]})
+    suffix = "" if args.cutoff == CUTOFF_P1 else f"_cut{args.cutoff.replace('-', '')}"
+    comp.to_csv(OUT_DIR / f"period_comparison_{args.group}{suffix}.csv", index=False)
+    test.to_csv(OUT_DIR / f"period_test_{args.group}{suffix}.csv", index=False)
+    print(f"\n=== P1 before vs after {args.cutoff} ({args.group}) ===")
+    print(comp.round(3).to_string(index=False))
+    print(f"\nDifference in log(state SD), after minus before: {diff:.3f} (95% CI {diff - 1.96 * se:.3f} to "
+          f"{diff + 1.96 * se:.3f}), z = {z:.2f}, p = {p:.3f}; SD ratio after/before = {np.exp(diff):.2f}")
+    print("Note: the same states and homes appear in both periods, so this test is conservative.")
+    print(f"\nTables and figures are in {OUT_DIR}. Copy them to Teams: 06 Workstreams/WS2 results.")
+
+
 # ----------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -290,13 +356,20 @@ def main():
                     help="robustness: only reports kept by the selection rule (selected_by_rule True)")
     ap.add_argument("--year-cat", action="store_true",
                     help="robustness: year as categories instead of one linear term")
+    ap.add_argument("--period", choices=["before", "after", "both"],
+                    help="P1 (WS4): fit the model on inspections before / after the cutoff date (both = fit both and compare)")
+    ap.add_argument("--cutoff", default=CUTOFF_P1,
+                    help=f"cutoff date for --period (default {CUTOFF_P1}, the CMS guidance; use 2024-04-28 for the placebo check)")
     args = ap.parse_args()
+    if args.period == "both":
+        return run_periods(args)
     # The hand-over files are written only by the main run (G1, all reports).
-    extra = args.no_unclear or args.rule_selected or args.year_cat
+    extra = args.no_unclear or args.rule_selected or args.year_cat or bool(args.period)
     main_run = args.data == "test" or (args.group == "G1" and not extra)
     tag = args.data if main_run else (f"{args.data}_{args.group}" + ("_nounclear" if args.no_unclear else "")
-                                      + ("_ruleselected" if args.rule_selected else "") + ("_yearcat" if args.year_cat else ""))
-    df = load_data(args.data, args.group, args.no_unclear, args.rule_selected)
+                                      + ("_ruleselected" if args.rule_selected else "") + ("_yearcat" if args.year_cat else "")
+                                      + period_tag(args.period, args.cutoff))
+    df = load_data(args.data, args.group, args.no_unclear, args.rule_selected, args.period, args.cutoff)
     df.attrs["year_cat"] = args.year_cat
     st, rep, coef, summary = run(df, f"model ({tag})")
 
