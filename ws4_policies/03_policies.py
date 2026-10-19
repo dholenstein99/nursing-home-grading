@@ -225,11 +225,16 @@ def interaction(policy, w, race, policy_cols, labels, main_effects=True):
     """main_effects=False for state-level policy columns: with state fixed effects their main
     effect is absorbed (collinear), only the interaction with Black share is identified."""
     d = race.copy()
+    # Centre year in our copy (Model B enters it linearly): only the intercept changes, and the
+    # Newton steps converge reliably (raw years near 2024 make the intercept about 175).
+    d["year"] = d["year"] - d["year"].mean()
     focal = ["black_10pp"] + (policy_cols if main_effects else [])
     for c in policy_cols:
         d[f"black_x_{c}"] = d["black_10pp"] * d[c]
         focal.append(f"black_x_{c}")
     res, n_used, notes = w.fit_logit(d, focal, len(race), w.CONTROLS)
+    if not res.mle_retvals.get("converged", True):
+        notes += " | NOT CONVERGED"
     terms = [f"black_x_{c}" for c in policy_cols]
     rows = or_rows(policy, "c", "Black-share link (interaction, per 10 pp)", res, terms,
                    {f"black_x_{c}": labels[c] for c in policy_cols}, n_used, notes)
@@ -269,6 +274,8 @@ def main():
         args.parts = args.parts.replace("a", "")
     tag = args.data + (f"_{args.group}" if args.data == "full" and args.group != "G1" else "")
     tag += f"_{args.check}" if args.check != "none" else ""
+    if args.parts != "abc" or policies != {"P1", "P2", "P3"}:   # partial runs never overwrite each other
+        tag += f"_{''.join(sorted(args.parts))}_{'-'.join(sorted(policies))}"
 
     reports = load_reports(args.data, args.group, args.check)
     freq = frequency_by_state("all_gaps" if args.check == "allgaps" else "latest")
@@ -319,8 +326,10 @@ def main():
                                 {"freq_often": "Black share x often (vs rarely)",
                                  "freq_middle": "Black share x middle (vs rarely)"}, main_effects=False)
         if "P3" in policies:
+            # In 2023-2026 the party changes only in LA and VA, so its main effect is (almost) absorbed
+            # by the state fixed effects (no convergence): as for P2, only the interaction is estimated.
             p3 = interaction("P3", w, race.dropna(subset=["democrat"]), ["democrat"],
-                             {"democrat": "Black share x Democrat governor"})
+                             {"democrat": "Black share x Democrat governor"}, main_effects=False)
             for r in p3:
                 r["outcome"] += " - exploratory"
             rows += p3

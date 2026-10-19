@@ -7,6 +7,7 @@ Code for WS4 Consequences and policies: fines for the same harm and the policy t
 | `ws4_common.py` | Shared paths (WS4 results folder) and the CMS guidance date with its source. |
 | `01_state_table.py` | State table by state and year: governor party, inspection frequency, CMS guidance, sources. Writes `handover/state_table.parquet`. |
 | `02_fines.py` | Fines for the same harm: share fined and amount when fined, by grade and by WS2 leniency third; bootstrap over homes. |
+| `04_policy_summary.py` | One table with every policy run (main and checks): policy_summary_full.csv, policy_verdicts_summary_full.csv. |
 | `03_policies.py` | Policy tests P1 (CMS guidance), P2 (inspection frequency), P3 (governor party): spread between states, share of lenient grades, Black-share link. Method agreed 19 Oct 2026 (WS4 document, section 3). |
 
 ```
