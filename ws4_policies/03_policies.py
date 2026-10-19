@@ -1,5 +1,7 @@
 """WS4 step 5: policy tests P1 to P3 (SQ3: is the variation or the bias smaller where or when a
-policy applies?). Method: section 3 of the WS4 document (proposal sent to the team 17 Oct 2026).
+policy applies?). Method: section 3 of the WS4 document (proposal of 17 Oct 2026, agreed by the
+team on 19 Oct 2026 with three additions: Holm across the two main outcomes, a placebo cutoff for
+P1, and P2 framed as an association with CMS region as a check).
 
 P1  CMS guidance for inspectors, 28 Apr 2025: before vs after the inspection date.
 P2  Inspection frequency: thirds of states (often / middle / rarely) by the months between
@@ -18,18 +20,25 @@ Three outcomes per policy:
           errors clustered by state (frequency is a state value).
       P3: as P2 with Democrat governor instead of the third (descriptive).
   (c) Black-share link: WS3 Model B (Miklos's code) plus Black share x policy.
-Verdict: "helps" only if the 95% CI of (b) excludes no change in the helpful direction
-(fewer lenient grades); otherwise "no evidence".
+Verdict: from (b), the two main outcomes (P1 after vs before, P2 often vs rarely) are Holm-corrected
+together. "helps" (P2: "linked to fewer lenient grades", an association, since frequency is a state
+trait) only if the Holm-adjusted p < 0.05 and the odds ratio < 1; otherwise "no evidence".
+The P3 interaction (Black share x Democrat governor) is exploratory.
+Note for the text: before and after share states and homes, so the test of the SD difference
+(subsets treated as independent) is conservative.
 
 Run from the repository root (test set until the method is agreed and written into the WS4 doc):
     python ws4_policies/03_policies.py                        # test set, all policies and parts
     python ws4_policies/03_policies.py --parts bc             # skip the slower spread fits
     python ws4_policies/03_policies.py --check window1y       # P1: one year before and after
     python ws4_policies/03_policies.py --check allgaps        # P2: all-gaps frequency measure
+    python ws4_policies/03_policies.py --check placebo        # P1: fake cutoff 28 Apr 2024, data before 28 Apr 2025
+    python ws4_policies/03_policies.py --check region         # P2: CMS region as a control in (b)
     python ws4_policies/03_policies.py --data full [--group G2] [--check rule_only]
 
 Output: Teams 06 Workstreams/WS4_Consequences_and_Policies/WS4 results/
-    policy_results_<tag>.csv, policy_spread_<tag>.csv, policy_verdicts_<tag>.csv
+    policy_results_<tag>.csv, policy_spread_<tag>.csv, policy_verdicts_<tag>.csv,
+    freq_thirds_<latest|all_gaps>.csv (state, months, third; usable with WS2's --states-file --third)
 """
 import argparse
 import importlib.util
@@ -41,16 +50,20 @@ import pandas as pd
 import statsmodels.api as sm
 from scipy import stats
 
-from ws4_common import CMS_GUIDANCE_DATE, config, results_dir
+from statsmodels.stats.multitest import multipletests
 
-# Set to True only after the team has agreed the method and it is written into the WS4 document.
-METHOD_AGREED = False
+from ws4_common import CMS_GUIDANCE_DATE, STATE_TO_REGION, config, results_dir
+
+# True only once the team has agreed the method and it is written into the WS4 document.
+METHOD_AGREED = True   # agreed 19 Oct 2026, written into the WS4 document (section 3) and the change log
 
 REPO = Path(__file__).resolve().parents[1]
 GUIDANCE = pd.Timestamp(CMS_GUIDANCE_DATE)
+PLACEBO = pd.Timestamp("2024-04-28")                   # fake cutoff, one year before the guidance
 Z = stats.norm.ppf(0.975)
 THIRDS = ["often", "middle", "rarely"]                 # reference for P2 = rarely
-CHECKS = ["none", "rule_only", "window1y", "allgaps"]
+CHECKS = ["none", "rule_only", "window1y", "placebo", "allgaps", "region"]
+CHECK_POLICIES = {"window1y": {"P1"}, "placebo": {"P1"}, "allgaps": {"P2"}, "region": {"P2"}}
 
 
 def _load_module(name, path):
@@ -98,6 +111,9 @@ def load_reports(data, group, check):
     if check == "window1y":
         lo, hi = GUIDANCE - pd.DateOffset(years=1), GUIDANCE + pd.DateOffset(years=1)
         df = df[(df["inspection_date"] >= lo) & (df["inspection_date"] < hi)]
+    if check == "placebo":                             # only data before the real guidance, fake cutoff
+        df = df[df["inspection_date"] < GUIDANCE].copy()
+        df["after"] = (df["inspection_date"] >= PLACEBO).astype(int)
     return df.reset_index(drop=True)
 
 
@@ -115,6 +131,8 @@ def frequency_by_state(measure):
         f = home.groupby("state")["gap"].mean().rename("months")
     f = f.reset_index()
     f["freq_third"] = pd.qcut(f["months"].rank(method="first"), 3, labels=THIRDS).astype(str)
+    f.rename(columns={"freq_third": "third"}).round({"months": 2}).to_csv(
+        results_dir() / f"freq_thirds_{measure}.csv", index=False)
     return f
 
 
@@ -126,6 +144,7 @@ def add_policy_columns(df, freq):
     df["democrat"] = df["governor_party"].str.lower().str.startswith("d").astype(float)
     for t in THIRDS:
         df[f"freq_{t}"] = (df["freq_third"] == t).astype(float)
+    df["cms_region"] = df["state"].map(STATE_TO_REGION)
     return df
 
 
@@ -156,7 +175,7 @@ def spread_contrast(policy, a, b):
 
 
 # ----------------------------------------------------------------------------- (b) lenient share
-def logit(d, focal, state_fe, cluster, with_year):
+def logit(d, focal, state_fe, cluster, with_year, region=False):
     d = d.reset_index(drop=True)
     if state_fe:                                       # states without variation carry no information
         d = d[d.groupby("state")["lenient"].transform("nunique") > 1].reset_index(drop=True)
@@ -171,6 +190,8 @@ def logit(d, focal, state_fe, cluster, with_year):
         parts.append((d["year"] - d["year"].mean()).astype(float).rename("year_centred"))
     if state_fe:
         parts.append(pd.get_dummies(d["state"], prefix="state", drop_first=True, dtype=float))
+    if region:
+        parts.append(pd.get_dummies(d["cms_region"], prefix="region", drop_first=True, dtype=float))
     X = pd.concat(parts, axis=1)
     X = sm.add_constant(X.loc[:, X.nunique() > 1])
     groups = pd.factorize(d[cluster])[0]
@@ -216,12 +237,13 @@ def interaction(policy, w, race, policy_cols, labels, main_effects=True):
 
 
 # ----------------------------------------------------------------------------- verdicts
-def verdict(row):
+def verdict(policy, row, p):
     if row is None:
         return "not run"
-    if row["ci_high"] < 1:
-        return "helps"
-    if row["ci_low"] > 1:
+    good = "helps" if policy == "P1" else "linked to fewer lenient grades (association)"
+    if p < 0.05 and row["estimate"] < 1:
+        return good
+    if p < 0.05 and row["estimate"] > 1:
         return "no evidence (the estimate points the other way)"
     return "no evidence"
 
@@ -238,6 +260,13 @@ def main():
         raise SystemExit("The P1-P3 method is not yet agreed and written into the WS4 document: "
                          "run on the test set only (METHOD_AGREED = False).")
     policies = set(args.policies.split(","))
+    if args.check in CHECK_POLICIES:
+        policies &= CHECK_POLICIES[args.check]
+    if args.check == "region":                          # the region control only enters (b)
+        args.parts = "b"
+    if args.group != "G1" and "a" in args.parts:
+        print("Spread (a) is fitted on G1 only (as in WS2): skipped for", args.group)
+        args.parts = args.parts.replace("a", "")
     tag = args.data + (f"_{args.group}" if args.data == "full" and args.group != "G1" else "")
     tag += f"_{args.check}" if args.check != "none" else ""
 
@@ -245,19 +274,21 @@ def main():
     freq = frequency_by_state("all_gaps" if args.check == "allgaps" else "latest")
     reports = add_policy_columns(reports, freq)
     print(f"Data: {tag}. Same-harm citations {len(reports):,}, homes {reports.ccn.nunique():,}, "
-          f"states {reports.state.nunique()}; after 28 Apr 2025: {reports.after.sum():,}; "
+          f"states {reports.state.nunique()}; after the cutoff: {reports.after.sum():,}; "
           f"lenient {reports.lenient.mean():.1%}")
     print("Citations per frequency third:", reports.freq_third.value_counts().to_dict())
 
+    p1_label = ("after vs before 28 Apr 2024 (placebo)" if args.check == "placebo"
+                else "after vs before 28 Apr 2025")
     rows, spreads = [], []
     if "b" in args.parts:
         if "P1" in policies:
             res, d = logit(reports, ["after"], state_fe=True, cluster="ccn", with_year=False)
-            rows += or_rows("P1", "b", "share of lenient grades", res, ["after"],
-                            {"after": "after vs before 28 Apr 2025"}, len(d))
+            rows += or_rows("P1", "b", "share of lenient grades", res, ["after"], {"after": p1_label}, len(d))
         if "P2" in policies:
-            res, d = logit(reports, ["freq_often", "freq_middle"], state_fe=False, cluster="state", with_year=True)
-            rows += or_rows("P2", "b", "share of lenient grades", res, ["freq_often", "freq_middle"],
+            res, d = logit(reports, ["freq_often", "freq_middle"], state_fe=False, cluster="state", with_year=True,
+                           region=args.check == "region")
+            rows += or_rows("P2", "b", "share of lenient grades (association)", res, ["freq_often", "freq_middle"],
                             {"freq_often": "often vs rarely inspected", "freq_middle": "middle vs rarely inspected"},
                             len(d))
         if "P3" in policies:
@@ -288,8 +319,11 @@ def main():
                                 {"freq_often": "Black share x often (vs rarely)",
                                  "freq_middle": "Black share x middle (vs rarely)"}, main_effects=False)
         if "P3" in policies:
-            rows += interaction("P3", w, race.dropna(subset=["democrat"]), ["democrat"],
-                                {"democrat": "Black share x Democrat governor"})
+            p3 = interaction("P3", w, race.dropna(subset=["democrat"]), ["democrat"],
+                             {"democrat": "Black share x Democrat governor"})
+            for r in p3:
+                r["outcome"] += " - exploratory"
+            rows += p3
 
     tab = pd.DataFrame(rows)
     out = results_dir()
@@ -297,14 +331,27 @@ def main():
     if spreads:
         pd.DataFrame(spreads).to_csv(out / f"policy_spread_{tag}.csv", index=False)
 
-    main_contrast = {"P1": "after vs before 28 Apr 2025", "P2": "often vs rarely inspected"}
+    main_contrast = {"P1": p1_label, "P2": "often vs rarely inspected"}
+    hits = {}
+    if not tab.empty:
+        for p, c in main_contrast.items():
+            h = tab[(tab.policy == p) & (tab.part == "b") & (tab.contrast == c)]
+            if len(h):
+                hits[p] = h.index[0]
+    tab["p_holm"] = np.nan
+    if len(hits) == 2:                                 # Holm across the two main outcomes
+        idx = list(hits.values())
+        tab.loc[idx, "p_holm"] = multipletests(tab.loc[idx, "p_value"], method="holm")[1]
     verdicts = []
-    for p, c in main_contrast.items():
-        if p not in policies or tab.empty:
-            continue
-        hit = tab[(tab.policy == p) & (tab.part == "b") & (tab.contrast == c)]
-        verdicts.append({"policy": p, "main outcome": "share of lenient grades", "contrast": c,
-                         "verdict": verdict(hit.iloc[0] if len(hit) else None)})
+    for p, i in hits.items():
+        holm = len(hits) == 2
+        pv = tab.loc[i, "p_holm"] if holm else tab.loc[i, "p_value"]
+        verdicts.append({"policy": p, "main outcome": "share of lenient grades", "contrast": tab.loc[i, "contrast"],
+                         "odds_ratio": tab.loc[i, "estimate"], "ci_low": tab.loc[i, "ci_low"],
+                         "ci_high": tab.loc[i, "ci_high"], "p_value": tab.loc[i, "p_value"],
+                         "p_used": pv, "p_used_is": "Holm (P1 and P2)" if holm else "unadjusted (check run)",
+                         "verdict": verdict(p, tab.loc[i], pv)})
+    tab.to_csv(out / f"policy_results_{tag}.csv", index=False)
     if verdicts:
         pd.DataFrame(verdicts).to_csv(out / f"policy_verdicts_{tag}.csv", index=False)
 
@@ -315,7 +362,9 @@ def main():
         print(pd.DataFrame(spreads)[["policy", "subset", "n", "n_states", "converged", "state_sd", "sd_ci_low",
                                      "sd_ci_high", "median_or"]].round(3).to_string(index=False))
     for v in verdicts:
-        print(f"{v['policy']}: {v['verdict']} ({v['contrast']}, {v['main outcome']})")
+        print(f"{v['policy']}: {v['verdict']} ({v['contrast']}, {v['main outcome']}; "
+              f"OR {v['odds_ratio']:.2f}, 95% CI {v['ci_low']:.2f} to {v['ci_high']:.2f}, "
+              f"p {v['p_used_is']} = {v['p_used']:.3f})")
     print(f"Saved policy_*_{tag}.csv in {out}")
 
 

@@ -20,3 +20,18 @@ US_TERRITORIES = {"PR", "GU", "VI", "MP", "AS"}
 def results_dir():
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     return RESULTS_DIR
+
+# CMS regions (the ten HHS regions used by CMS regional offices). Used as a control in a P2 check.
+CMS_REGION = {
+    1: ["CT", "ME", "MA", "NH", "RI", "VT"],
+    2: ["NJ", "NY"],
+    3: ["DE", "DC", "MD", "PA", "VA", "WV"],
+    4: ["AL", "FL", "GA", "KY", "MS", "NC", "SC", "TN"],
+    5: ["IL", "IN", "MI", "MN", "OH", "WI"],
+    6: ["AR", "LA", "NM", "OK", "TX"],
+    7: ["IA", "KS", "MO", "NE"],
+    8: ["CO", "MT", "ND", "SD", "UT", "WY"],
+    9: ["AZ", "CA", "HI", "NV"],
+    10: ["AK", "ID", "OR", "WA"],
+}
+STATE_TO_REGION = {s: r for r, states in CMS_REGION.items() for s in states}
