@@ -320,7 +320,9 @@ def read_states(path, third=None):
 def subset_tag(args):
     tag = ""
     if args.window:
-        tag += "_win" + args.window[0].replace("-", "") + "to" + args.window[1].replace("-", "")
+        lo = "" if args.window[0] == "1900-01-01" else "from" + args.window[0].replace("-", "")
+        hi = "" if args.window[1] == "2999-12-31" else "to" + args.window[1].replace("-", "")
+        tag += "_win" + lo + hi
     if args.states_file:
         tag += "_" + (args.third if args.third else Path(args.states_file).stem)
     return tag
@@ -391,14 +393,14 @@ def main():
                     help="P1 (WS4): fit the model on inspections before / after the cutoff date (both = fit both and compare)")
     ap.add_argument("--cutoff", default=CUTOFF_P1,
                     help=f"cutoff date for --period (default {CUTOFF_P1}, the CMS guidance; use 2024-04-28 for the placebo check)")
-    ap.add_argument("--window-start", help="check: only inspections on or after this date (full data), e.g. 2024-04-28")
-    ap.add_argument("--window-end", help="check: only inspections on or before this date (full data), e.g. 2026-04-27")
+    ap.add_argument("--window-start", help="check: only inspections on or after this date (full data), e.g. 2024-04-28; can be used alone")
+    ap.add_argument("--window-end", help="check: only inspections on or before this date (full data), e.g. 2026-04-27; can be used alone")
     ap.add_argument("--states-file", help="CSV with a column 'state' (two-letter codes): fit the model on these states only")
     ap.add_argument("--third", help="with --states-file: keep only rows where the column 'third' equals this value (e.g. often)")
     args = ap.parse_args()
-    args.window = (args.window_start, args.window_end) if (args.window_start and args.window_end) else None
-    if bool(args.window_start) != bool(args.window_end):
-        sys.exit("Use --window-start and --window-end together")
+    # either end may be left out (open-ended window)
+    args.window = ((args.window_start or "1900-01-01", args.window_end or "2999-12-31")
+                   if (args.window_start or args.window_end) else None)
     args.states = read_states(args.states_file, args.third)
     if args.period == "both":
         return run_periods(args)
