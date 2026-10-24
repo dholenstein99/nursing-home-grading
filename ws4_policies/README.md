@@ -1,7 +1,20 @@
 # WS4 Consequences and policies
 
-Code for WS4 Consequences and policies: Fines for the same harm and the policy tests P1 to P4. Methods: section 3 of your workstream document in Teams (06 Workstreams).
+Code for WS4 Consequences and policies: fines for the same harm and the policy tests P1 to P4. Methods: section 3 of the WS4 workstream document in Teams (06 Workstreams). Owner: Arslan Mubarak (WS4).
 
-- Load data with `from config import load_testset, load` (see the repository README).
-- Save figures and tables in Teams under `06 Workstreams/WS4 results`, not into this repository.
-- Name scripts by step, for example `01_descriptive.py`, `02_model.py`.
+| File | What it does |
+|---|---|
+| `ws4_common.py` | Shared paths (WS4 results folder) and the CMS guidance date with its source. |
+| `01_state_table.py` | State table by state and year: governor party, inspection frequency, CMS guidance, sources. Writes `handover/state_table.parquet`. |
+| `02_fines.py` | Fines for the same harm: share fined and amount when fined, by grade and by WS2 leniency third; bootstrap over homes. |
+| `04_policy_summary.py` | One table with every policy run (main and checks): policy_summary_full.csv, policy_verdicts_summary_full.csv. |
+| `03_policies.py` | Policy tests P1 (CMS guidance), P2 (inspection frequency), P3 (governor party): spread between states, share of lenient grades, Black-share link. Method agreed 19 Oct 2026 (WS4 document, section 3). |
+
+```
+python ws4_policies/01_state_table.py
+python ws4_policies/02_fines.py --data full                 # checks: --thirds 30plus, --window 30, --group G2
+python ws4_policies/03_policies.py                          # test set; checks: --check window1y | allgaps | rule_only
+```
+
+- Data is loaded with `config.py`; WS2 and WS3 code is reused read only (nothing in their folders is changed).
+- Figures and tables go to Teams `06 Workstreams/WS4_Consequences_and_Policies/WS4 results`, never into this repository.
