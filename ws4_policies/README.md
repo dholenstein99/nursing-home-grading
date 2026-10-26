@@ -9,6 +9,7 @@ Code for WS4 Consequences and policies: fines for the same harm and the policy t
 | `02_fines.py` | Fines for the same harm: share fined and amount when fined, by grade and by WS2 leniency third; bootstrap over homes. |
 | `05_enforcement_gap.py` | Package 5 (after the professor meeting, exploratory): fines that never happen for lenient G1 cases, per state, per year and nationally (bootstrap over homes). enforcement_gap_full*.csv. |
 | `06_fines_scenarios.py` | Package 6 (exploratory): extra fines per year under the audit (LM flag + human review, 200 draws) and the minimum grade, next to the package 5 gap. fines_scenarios_full*.csv. |
+| `07_audit_check2.py` | Second audit hand check (26 Oct): blind sample of 40 flagged + 10 control G1 citations for a new reader; files in Teams 06 Workstreams/WS1 results/audit_check_2. |
 | `04_policy_summary.py` | One table with every policy run (main and checks): policy_summary_full.csv, policy_verdicts_summary_full.csv. |
 | `03_policies.py` | Policy tests P1 (CMS guidance), P2 (inspection frequency), P3 (governor party): spread between states, share of lenient grades, Black-share link. Method agreed 19 Oct 2026 (WS4 document, section 3). |
 
