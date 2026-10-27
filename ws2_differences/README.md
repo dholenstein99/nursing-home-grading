@@ -28,6 +28,8 @@ python ws2_differences/02_model.py --data full --period both
 python ws2_differences/02_model.py --data full --period both --cutoff 2024-04-28 --window-end 2025-04-27
 python ws2_differences/02_model.py --data full --period both --window-start 2024-04-28 --window-end 2026-04-27
 python ws2_differences/02_model.py --data full --states-file thirds.csv --third often
+python ws2_differences/02_model.py --data full --audit-file audit_flags.parquet --draws 30 --workers 3
+python ws2_differences/02_model.py --data full --audit-file audit_flags.parquet --draws 10 --workers 3 --audit-p 0.22
 ```
 
 `--data test` uses the test set. `--data full` uses `analysis_sample` (31,010 citations; G1 = 3,749 reports, G2 = 5,378).
@@ -81,9 +83,25 @@ Results go to `ws2_results` in the local work folder. Handover files go to the `
 | `--window-start`, `--window-end` | Only inspections inside this window; either end can be used alone (e.g. one year before and after: 2024-04-28 to 2026-04-27) |
 | `--states-file FILE.csv` | Fit the model on the listed states only (column `state`). With `--third X`, keep only rows where column `third` is X. Used for WS4 policy P2 (inspection-frequency thirds) |
 
+| `--audit-file FILE.parquet` | Audit simulation (package 3, G1 only). Upgrades the flagged lenient citations to harm in each draw (`up_001`, `up_002`, ...), refits the model and reports how the state spread changes |
+| `--draws N` | Number of audit draws to use (default 50) |
+| `--audit-p P` | Sensitivity: ignore the file's draws and upgrade each flagged citation with probability P (e.g. 0.22 or 0.55) |
+| `--workers N` | Parallel fits for the audit run (default 3; use 1 on a weak laptop) |
+| `--seed N` | Random seed for `--audit-p` |
+
 Planned: hip fractures only, per inspection type, per year, per CMS region, without report length.
 
 `--period`, `--window-*`, `--states-file`, `--rule-selected` and `--group G2` can be combined. All of them write tables and a figure only, never hand-over files. State intervals for the SD and MOR use the model's own SE of log(SD).
+
+## Audit simulation outputs
+
+Written to `ws2_results`, never to the handover folder. With `--audit-p 0.22` the file names get the suffix `_p022` (0.55 gives `_p055`).
+
+- `spread_audit.csv`: one row per draw plus `today` and the rows `summary_mean`, `summary_ci_low_2.5`, `summary_ci_high_97.5`. Columns: state SD, MOR, range of state harm shares (30+ cases), p10/p90, Spearman rank agreement with today, `converged`.
+- `state_leniency_audit.csv`: per state, leniency today vs mean over draws, and ranks.
+- `spread_audit_partial.csv`: saved after every draw, safe to stop early.
+
+The spread shrinks almost by construction (only lenient citations are upgraded). The result to report is what remains.
 
 ## Notes
 
