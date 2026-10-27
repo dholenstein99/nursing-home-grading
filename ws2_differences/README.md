@@ -12,6 +12,9 @@ How differently do US states grade the same harm? This folder holds the WS2 anal
 | `00_example_load.py` | Example of loading the data with the project loaders. |
 | `01_descriptive.py` | Descriptive tables: cases per state, shares, Wilson intervals. |
 | `02_model.py` | Multilevel logistic model, state and report leniency, figure. |
+| `stars_check1.py` | Star rating check 1: weights of the survey scores and stars rebuilt from the published weighted score. |
+| `stars_check2.py` | Star rating check 2: can the cycle-1 survey score be rebuilt from the citations? (63% exact, so not used) |
+| `stars_scenarios.py` | 7a + 7b: today's health-inspection stars rebuilt, and the stars after the audit (200 draws). |
 
 ## How to run
 
@@ -102,6 +105,18 @@ Written to `ws2_results`, never to the handover folder. With `--audit-p 0.22` th
 - `spread_audit_partial.csv`: saved after every draw, safe to stop early.
 
 The spread shrinks almost by construction (only lenient citations are upgraded). The result to report is what remains.
+
+## Star ratings (7a, 7b)
+
+```
+python ws2_differences/stars_scenarios.py
+```
+
+- Weighted survey score = 0.75 x cycle 1 + 0.25 x cycle 2/3 (exact in all facilities).
+- Health-inspection stars: ranked within each state by that score; best 10% = 5, next 23.3% each = 4, 3, 2, last 20% = 1. Reproduces the published stars in 93.5% of facilities (99.5% within one star).
+- Audit scenario: a flagged citation D / E / F becomes G / H / I (+16 / +27 / +29 points) times the weight of its survey cycle (cycle 1: 0.75; cycle 2: 0.25 x 2/3; cycle 3: 0.25 x 1/3, an assumption). Revisit points are not changed.
+- Outputs in `ws2_results`: `stars_scenarios_full.csv` (per facility), `stars_scenarios_summary.csv`, `stars_scenarios_log.txt`.
+- Overall stars are rebuilt from health, staffing and QM stars with an approximate rule (86% exact), so treat them as secondary.
 
 ## Notes
 
