@@ -29,8 +29,14 @@ Output:
   WORK_DIR/ws2_results/  ranked figure (png), model_summary.csv, state_table.csv
   (copy the figure and tables to Teams, 06 Workstreams/WS2 results).
 """
+import os
+for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):   # several parallel fits must not each grab every CPU core
+    os.environ.setdefault(_v, "1")
 import argparse
 import sys
+import warnings
+warnings.filterwarnings("ignore", category=FutureWarning)
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import matplotlib
@@ -299,6 +305,97 @@ def make_figure(st, which, path):
     plt.close(fig)
 
 
+# ----------------------------------------------------------------------------- audit simulation (package 3)
+def _audit_draw(args):
+    """One draw: flagged citations with up=True are set to harm = 1 (graded G after review), then the G1 model is refitted."""
+    d, df, up, base_scores = args
+    d2 = df.copy()
+    d2["harm"] = np.where(up, 1, d2["harm"]).astype(int)
+    d2.attrs["year_cat"] = df.attrs.get("year_cat", False)
+    st, _, _, summ = run(d2, f"audit draw {d}", save=False, quiet=True)
+    st = st.set_index("state")
+    both = base_scores.index.intersection(st.index)
+    big = [s_ for s_ in both if base_scores.loc[s_, "n"] >= MIN_CASES]
+    rho_all = stats.spearmanr(base_scores.loc[both, "leniency_score"], st.loc[both, "leniency_score"])[0]
+    rho_big = stats.spearmanr(base_scores.loc[big, "leniency_score"], st.loc[big, "leniency_score"])[0]
+    row = {"draw": d, "n_upgraded": int(up.sum()), "n_harm_after": int(d2["harm"].sum()),
+           "state_sd": summ["sigma_state_logit"], "mor": summ["median_odds_ratio"],
+           "range_low": summ["model_share_min"], "range_high": summ["model_share_max"],
+           "p10": summ["model_share_p10"], "p90": summ["model_share_p90"],
+           "n_states_30plus": summ["headline_states"], "converged": summ["converged"],
+           "spearman_rank_vs_today_all": rho_all, "spearman_rank_vs_today_30plus": rho_big}
+    return row, st["leniency_score"]
+
+
+def run_audit(args):
+    """Package 3: how much of the state spread would the audit remove? G1 model refitted on upgraded grades."""
+    if args.data != "full":
+        sys.exit("--audit-file needs --data full")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    df = load_data("full", "G1", args.no_unclear, args.rule_selected)
+    df.attrs["year_cat"] = args.year_cat
+    flags = pd.read_parquet(args.audit_file)
+    for c in ("ccn", "eventid", "tag"):
+        flags[c] = flags[c].astype(str)
+    keys = ["ccn", "eventid", "tag"]
+    df[keys] = df[keys].astype(str)
+    flags = flags.drop_duplicates(keys)
+    m = df[keys].merge(flags[keys + [c for c in flags.columns if c.startswith("up_") and c != "up_min"]], on=keys, how="left")
+    is_flagged = m["up_001"].notna().to_numpy()
+    print(f"G1 reports in the model: {len(df):,}; flagged in the audit file: {int(is_flagged.sum()):,}")
+    draw_cols = sorted(c for c in flags.columns if c.startswith("up_") and c != "up_min")[:args.draws]
+    if args.audit_p is not None:                           # sensitivity: new draws with another hit rate p
+        rng = np.random.default_rng(args.seed)
+        ups = [(is_flagged & (rng.random(len(df)) < args.audit_p)) for _ in draw_cols]
+        tagp = f"_p{str(args.audit_p).replace('.', '')}"
+    else:
+        ups = [(m[c] == True).to_numpy() for c in draw_cols]
+        tagp = ""
+    st0, _, _, summ0 = run(df, "today (no upgrades)", save=False, quiet=True)
+    base = st0.set_index("state")[["n", "leniency_score"]]
+    rows = [{"draw": "today", "n_upgraded": 0, "n_harm_after": int(df["harm"].sum()),
+             "state_sd": summ0["sigma_state_logit"], "mor": summ0["median_odds_ratio"],
+             "range_low": summ0["model_share_min"], "range_high": summ0["model_share_max"],
+             "p10": summ0["model_share_p10"], "p90": summ0["model_share_p90"],
+             "n_states_30plus": summ0["headline_states"], "converged": summ0["converged"],
+             "spearman_rank_vs_today_all": 1.0, "spearman_rank_vs_today_30plus": 1.0}]
+    print(f"Today: state SD {summ0['sigma_state_logit']:.3f}, MOR {summ0['median_odds_ratio']:.2f}, "
+          f"range {summ0['model_share_min']:.0%} to {summ0['model_share_max']:.0%}")
+    scores = {}
+    jobs = [(c.replace("up_", ""), df, u, base) for c, u in zip(draw_cols, ups)]
+    done = 0
+    print(f"Fitting {len(jobs)} draws ({args.workers} at a time). Each fit takes a few minutes; one line is printed per finished draw.",
+          flush=True)
+    ex = ProcessPoolExecutor(max_workers=args.workers) if args.workers > 1 else None
+    results = ex.map(_audit_draw, jobs) if ex else map(_audit_draw, jobs)
+    for row, sc in results:
+        rows.append(row); scores[row["draw"]] = sc; done += 1
+        print(f"  draw {done}/{len(jobs)} done: state SD {row['state_sd']:.3f}, range {row['range_low']:.0%} to {row['range_high']:.0%}",
+              flush=True)
+        pd.DataFrame(rows).to_csv(OUT_DIR / f"spread_audit{tagp}_partial.csv", index=False)   # safe to stop early
+    if ex:
+        ex.shutdown()
+    res = pd.DataFrame(rows)
+    dr = res[res.draw != "today"].drop(columns=["draw"]).astype(float)
+    summary = pd.DataFrame({"draw": ["summary_mean", "summary_ci_low_2.5", "summary_ci_high_97.5"],
+                            **{c: [dr[c].mean(), dr[c].quantile(0.025), dr[c].quantile(0.975)] for c in dr.columns}})
+    pd.concat([res, summary], ignore_index=True).to_csv(OUT_DIR / f"spread_audit{tagp}.csv", index=False)
+    sc = pd.DataFrame(scores)
+    out = base.rename(columns={"leniency_score": "leniency_today"}).copy()
+    out["leniency_audit_mean"] = sc.mean(axis=1)
+    out["rank_today"] = out["leniency_today"].rank()
+    out["rank_audit_mean"] = out["leniency_audit_mean"].rank()
+    out.reset_index().sort_values("leniency_today").to_csv(OUT_DIR / f"state_leniency_audit{tagp}.csv", index=False)
+    print(f"\n=== Audit simulation ({len(draw_cols)} draws{'' if args.audit_p is None else f', p = {args.audit_p}'}) ===")
+    print(f"State SD: today {summ0['sigma_state_logit']:.3f} -> audit {dr['state_sd'].mean():.3f} "
+          f"(95% across draws {dr['state_sd'].quantile(0.025):.3f} to {dr['state_sd'].quantile(0.975):.3f})")
+    print(f"MOR: today {summ0['median_odds_ratio']:.2f} -> audit {dr['mor'].mean():.2f}")
+    print(f"Range (30+ states): today {summ0['model_share_min']:.0%} to {summ0['model_share_max']:.0%} -> audit "
+          f"{dr['range_low'].mean():.0%} to {dr['range_high'].mean():.0%}")
+    print(f"Rank agreement with today (Spearman, 30+ states): {dr['spearman_rank_vs_today_30plus'].mean():.2f}")
+    print(f"\nFiles in {OUT_DIR}: spread_audit{tagp}.csv, state_leniency_audit{tagp}.csv")
+
+
 # ----------------------------------------------------------------------------- P1: before vs after
 def read_states(path, third=None):
     """States for --states-file (None = all states). Optional filter on the column 'third'."""
@@ -397,11 +494,18 @@ def main():
     ap.add_argument("--window-end", help="check: only inspections on or before this date (full data), e.g. 2026-04-27; can be used alone")
     ap.add_argument("--states-file", help="CSV with a column 'state' (two-letter codes): fit the model on these states only")
     ap.add_argument("--third", help="with --states-file: keep only rows where the column 'third' equals this value (e.g. often)")
+    ap.add_argument("--audit-file", help="package 3: audit_flags.parquet from WS1; refits the G1 model on the upgraded grades (full data)")
+    ap.add_argument("--draws", type=int, default=50, help="with --audit-file: number of draws (up_001, up_002, ...), default 50")
+    ap.add_argument("--audit-p", type=float, default=None, help="with --audit-file: new random draws with this hit rate p (sensitivity), instead of the up_ columns")
+    ap.add_argument("--workers", type=int, default=3, help="with --audit-file: how many fits to run in parallel (default 3)")
+    ap.add_argument("--seed", type=int, default=1, help="random seed for --audit-p")
     args = ap.parse_args()
     # either end may be left out (open-ended window)
     args.window = ((args.window_start or "1900-01-01", args.window_end or "2999-12-31")
                    if (args.window_start or args.window_end) else None)
     args.states = read_states(args.states_file, args.third)
+    if args.audit_file:
+        return run_audit(args)
     if args.period == "both":
         return run_periods(args)
     # The hand-over files are written only by the main run (G1, all reports).
