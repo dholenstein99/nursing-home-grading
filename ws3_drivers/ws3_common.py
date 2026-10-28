@@ -61,6 +61,8 @@ LABELS = {
     "year": "Inspection year",
     "governor_democrat": "Governor: Democrat",
     "black_top_quarter": "Home in top quarter of Black share within its state",
+    "n_citations": "Citations in the same inspection (count)",
+    "inspection_month": "Month of the inspection (1 to 12)",
 }
 
 
@@ -94,13 +96,14 @@ def is_main_run(args):
     return args.group == "G1" and args.check == "none"
 
 
-def load_data(which="test", group="G1", check="none"):
+def load_data(which="test", group="G1", check="none", extra=()):
     """Citations with outcome and raw driver columns.
 
     which = "test" (test set) or "full" (analysis_sample.parquet, rows of the same-harm `group`).
     check = "no_unclear" / "rule_only" keep only the rows of that robustness check (full data only).
+    extra = further columns to keep as they are (e.g. n_citations, inspection_date).
     """
-    cols = ID_COLS + ["lenient"] + list(RAW_COLS)
+    cols = ID_COLS + ["lenient"] + list(RAW_COLS) + list(extra)
     if which == "test":
         if check in ("no_unclear", "rule_only"):
             raise SystemExit(f"--check {check} needs the language model facts: use --data full")
