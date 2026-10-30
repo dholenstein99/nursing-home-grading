@@ -47,6 +47,7 @@ WORKERS = 32
 LINKS = ["linked", "history", "unclear"]
 HAND = [  # hand checked audit cases: key file, answers file
     (LM / "audit_key.parquet", WORK_DIR.parent.parent / "HandCheck" / "AuditCheck_Answers.xlsx"),
+    (WORK_DIR / "audit" / "check2" / "audit_key2.parquet", WORK_DIR / "audit" / "check2" / "AuditCheck2_Answers.xlsx"),
 ]
 _lock = threading.Lock()
 
@@ -130,6 +131,7 @@ def hand_cases():
         h["harm_correct"] = h.harm_correct.fillna("").str.strip().str.lower()
         m = k.merge(h[["hc_id", "harm_correct"] + [c for c in ["reason", "note"] if c in h]], on="hc_id")
         m["set"] = key.stem
+        m = m[m.harm_correct.isin(["yes", "no", "unclear"])]  # set 2: only the cases that were read
         rows.append(m)
     m = pd.concat(rows, ignore_index=True)
     m["rid"] = m.ccn.astype(str) + "|" + m.eventid.astype(str) + "|" + m.tag.astype(str)
