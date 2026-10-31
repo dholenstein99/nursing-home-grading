@@ -5,8 +5,11 @@ Run from the repo root: python ws2_differences/stars_scenarios.py [--audit-file 
 Method (CMS Technical Users' Guide):
   weighted survey score = 0.75 * cycle-1 score + 0.25 * cycle-2/3 score (checked: exact in 100% of facilities)
   stars within each state by weighted score: best 10% = 5, next 23.3% = 4, next 23.3% = 3, next 23.3% = 2, last 20% = 1
+  homes with an abuse icon are capped at 2 health stars (CMS guide, Sept 2026)
 Audit: a flagged citation D / E / F becomes G / H / I (same scope, now actual harm): +16 / +27 / +29 points, times the weight of its
-cycle (cycle 1: 0.75; cycle 2: 0.25 * 2/3; cycle 3: 0.25 * 1/3). Revisit points are not changed."""
+survey: standard survey of cycle 1 = 3/4, of cycle 2 = 1/4, older = 0; complaint and other surveys by age at 1 Aug 2026:
+up to 12 months = 3/4, 13 to 36 months = 1/4, older = 0. Revisit points are not changed.
+Source: CMS, Design for Care Compare Nursing Home Five-Star Quality Rating System: Technical Users' Guide (September 2026)."""
 import argparse
 import sys
 import warnings
@@ -20,6 +23,8 @@ from config import load, HANDOVER, WORK_DIR  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("--audit-file", default=str(HANDOVER / "audit_flags.parquet"))
 ap.add_argument("--draws", type=int, default=200)
+ap.add_argument("--audit-p", type=float, default=None, help="sensitivity: new random draws with this hit rate instead of the file draws")
+ap.add_argument("--seed", type=int, default=1)
 args = ap.parse_args()
 
 DELTA = {"D": 20 - 4, "E": 35 - 8, "F": 45 - 16}          # D->G, E->H, F->I
@@ -30,6 +35,7 @@ def say(s=""):
     log.append(str(s)); print(s)
 
 # --- facilities
+SNAPSHOT = pd.Timestamp("2026-08-01")                       # date of the provider file (prov_processing_date)
 fcols = ["ccn", "prov_state", "prov_health_inspection_rating", "prov_overall_rating", "prov_staffing_rating", "prov_qm_rating",
          "prov_total_weighted_health_survey_score", "prov_rating_cycle_1_standard_survey_health_date",
          "prov_rating_cycle_2_standard_health_survey_date", "prov_abuse_icon"]
@@ -41,10 +47,11 @@ for c in ["prov_health_inspection_rating", "prov_overall_rating", "prov_staffing
 f["d1"] = pd.to_datetime(f["prov_rating_cycle_1_standard_survey_health_date"], errors="coerce")
 f["d2"] = pd.to_datetime(f["prov_rating_cycle_2_standard_health_survey_date"], errors="coerce")
 state = f["prov_state"].to_numpy()
+abuse = (f["prov_abuse_icon"] == "Y").to_numpy()
 score0 = f["prov_total_weighted_health_survey_score"].to_numpy()
 rated = ~np.isnan(score0)
 
-def stars_from_score(score):
+def stars_from_score(score, cap_abuse=True):
     """Stars 1-5 within each state (national distribution for states with fewer than 5 rated facilities); NaN if no score."""
     s = pd.Series(score)
     ok = s.notna()
@@ -56,10 +63,12 @@ def stars_from_score(score):
         pct[small] = ((s[ok].rank(method="min") - 1) / ok.sum())[small]
     out = np.full(len(s), np.nan)
     out[ok.to_numpy()] = np.select([pct < .10, pct < .10 + 7 / 30, pct < .10 + 14 / 30, pct < .80], [5, 4, 3, 2], 1)
+    if cap_abuse:                                        # abuse icon: health inspection rating capped at 2 stars
+        out = np.where(abuse & ~np.isnan(out), np.minimum(out, 2), out)
     return out
 
 def overall_from_health(h, staff, qm):
-    adj = np.where((staff >= 4) & (staff > h), 1, 0) - np.where(staff == 1, 1, 0)
+    adj = np.where(staff == 5, 1, 0) - np.where(staff == 1, 1, 0)
     adj = adj + np.where(qm == 5, 1, 0) - np.where(qm == 1, 1, 0)
     adj = np.where(h == 1, np.minimum(adj, 1), adj)
     return np.clip(h + adj, 1, 5)
@@ -86,7 +95,7 @@ flags = pd.read_parquet(args.audit_file)
 for c in ("ccn", "eventid", "tag"):
     flags[c] = flags[c].astype(str)
 draw_cols = sorted(c for c in flags.columns if c.startswith("up_") and c != "up_min")[:args.draws]
-cit = load("citations", columns=["ccn", "eventid", "tag", "sev", "inspection_date"])
+cit = load("citations", columns=["ccn", "eventid", "tag", "sev", "inspection_date", "is_standard"])
 for c in ("ccn", "eventid", "tag"):
     cit[c] = cit[c].astype(str)
 cit = cit.drop_duplicates(["ccn", "eventid", "tag"])
@@ -94,10 +103,14 @@ m = flags[["ccn", "eventid", "tag", "up_min"] + draw_cols].merge(cit, on=["ccn",
 m = m.merge(f[["ccn", "d1", "d2"]].assign(fi=np.arange(len(f))), on="ccn", how="left")
 say(f"7b) flagged citations: {len(flags)}; found in citations: {m['sev'].notna().sum()}; found in facilities: {m['fi'].notna().sum()}")
 m = m[m["sev"].isin(DELTA) & m["fi"].notna() & m["inspection_date"].notna() & m["d1"].notna()].copy()
-w = np.where(m["inspection_date"] >= m["d1"], 0.75, np.where(m["d2"].notna() & (m["inspection_date"] >= m["d2"]), 0.25 * 2 / 3, 0.25 / 3))
+std = m["is_standard"].astype(bool).to_numpy()
+age = (SNAPSHOT - m["inspection_date"]).dt.days.to_numpy()
+w_std = np.where(m["inspection_date"] >= m["d1"], 0.75, np.where(m["d2"].notna() & (m["inspection_date"] >= m["d2"]), 0.25, 0.0))
+w_oth = np.where(age <= 365, 0.75, np.where(age <= 1095, 0.25, 0.0))
+w = np.where(std, w_std, w_oth)
 contrib = w * m["sev"].map(DELTA).to_numpy()
 say(f"    used: {len(m)} citations; severity letters: {m['sev'].value_counts().to_dict()}; "
-    f"in cycle 1: {np.mean(w == 0.75):.1%}")
+    f"weight 3/4: {np.mean(w == 0.75):.1%}, weight 1/4: {np.mean(w == 0.25):.1%}, weight 0 (no effect): {np.mean(w == 0):.1%}")
 fi = m["fi"].astype(int).to_numpy()
 
 def scenario(up):
@@ -106,6 +119,13 @@ def scenario(up):
     return d
 
 U = {c: m[c].fillna(False).astype(bool).to_numpy() for c in draw_cols + ["up_min"]}
+tag = ""
+if args.audit_p is not None:
+    rng = np.random.default_rng(args.seed)
+    for c in draw_cols:
+        U[c] = rng.random(len(m)) < args.audit_p
+    tag = f"_p{int(round(args.audit_p * 100)):03d}"
+    say(f"    sensitivity: each flagged citation is upgraded with probability {args.audit_p}")
 S = np.full((len(f), len(draw_cols)), np.nan)
 O = np.full((len(f), len(draw_cols)), np.nan)
 staff = f["prov_staffing_rating"].to_numpy(); qm = f["prov_qm_rating"].to_numpy()
@@ -118,7 +138,7 @@ res = pd.DataFrame({"ccn": f["ccn"], "state": f["prov_state"], "stars_today_publ
                     "stars_audit_mean": np.nanmean(S, axis=1), "stars_min": s_min,
                     "p_lose_star": np.nanmean(S < today[:, None], axis=1),
                     "overall_published": ov_pub, "overall_rebuilt": overall_from_health(today, staff, qm), "overall_audit_mean": np.nanmean(O, axis=1)})
-res.to_csv(OUT / "stars_scenarios_full.csv", index=False)
+res.to_csv(OUT / f"stars_scenarios_full{tag}.csv", index=False)
 
 # summary over draws
 rows = []
@@ -131,9 +151,9 @@ for name, arr, base in (("health", S, today), ("overall", O, ov_rebuilt)):
     lose = np.array([np.mean(arr[rated & okv, k] < base[rated & okv]) for k in range(arr.shape[1])]) * 100
     rows.append((name, "lose >= 1 star (% of facilities)", 0, lose.mean(), np.percentile(lose, 2.5), np.percentile(lose, 97.5)))
 sm = pd.DataFrame(rows, columns=["rating", "stars", "today_pct", "audit_mean_pct", "ci_low_2.5", "ci_high_97.5"])
-sm.to_csv(OUT / "stars_scenarios_summary.csv", index=False)
+sm.to_csv(OUT / f"stars_scenarios_summary{tag}.csv", index=False)
 say()
 say(sm.round(1).to_string(index=False))
 say(f"\nup_min scenario: health stars lost by {np.nanmean(s_min < today):.1%} of facilities")
-(OUT / "stars_scenarios_log.txt").write_text("\n".join(log), encoding="utf-8")
-print("\nSaved stars_scenarios_full.csv, stars_scenarios_summary.csv, stars_scenarios_log.txt in", OUT)
+(OUT / f"stars_scenarios_log{tag}.txt").write_text("\n".join(log), encoding="utf-8")
+print(f"\nSaved stars_scenarios_full{tag}.csv, stars_scenarios_summary{tag}.csv, stars_scenarios_log{tag}.txt in", OUT)

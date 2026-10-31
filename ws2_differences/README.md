@@ -12,7 +12,7 @@ How differently do US states grade the same harm? This folder holds the WS2 anal
 | `00_example_load.py` | Example of loading the data with the project loaders. |
 | `01_descriptive.py` | Descriptive tables: cases per state, shares, Wilson intervals. |
 | `02_model.py` | Multilevel logistic model, state and report leniency, figure. |
-| `stars_check1.py` | Star rating check 1: weights of the survey scores and stars rebuilt from the published weighted score. |
+| `stars_check1.py` | Star rating check 1: weights of the survey scores and stars rebuilt from the published weighted score (first version, without the abuse cap). |
 | `stars_check2.py` | Star rating check 2: can the cycle-1 survey score be rebuilt from the citations? (63% exact, so not used) |
 | `stars_scenarios.py` | 7a + 7b: today's health-inspection stars rebuilt, and the stars after the audit (200 draws). |
 
@@ -32,7 +32,7 @@ python ws2_differences/02_model.py --data full --period both --cutoff 2024-04-28
 python ws2_differences/02_model.py --data full --period both --window-start 2024-04-28 --window-end 2026-04-27
 python ws2_differences/02_model.py --data full --states-file thirds.csv --third often
 python ws2_differences/02_model.py --data full --audit-file audit_flags.parquet --draws 30 --workers 3
-python ws2_differences/02_model.py --data full --audit-file audit_flags.parquet --draws 10 --workers 3 --audit-p 0.22
+python ws2_differences/02_model.py --data full --audit-file audit_flags.parquet --draws 20 --workers 3 --audit-p 0.25
 ```
 
 `--data test` uses the test set. `--data full` uses `analysis_sample` (31,010 citations; G1 = 3,749 reports, G2 = 5,378).
@@ -88,7 +88,7 @@ Results go to `ws2_results` in the local work folder. Handover files go to the `
 
 | `--audit-file FILE.parquet` | Audit simulation (package 3, G1 only). Upgrades the flagged lenient citations to harm in each draw (`up_001`, `up_002`, ...), refits the model and reports how the state spread changes |
 | `--draws N` | Number of audit draws to use (default 50) |
-| `--audit-p P` | Sensitivity: ignore the file's draws and upgrade each flagged citation with probability P (e.g. 0.22 or 0.55) |
+| `--audit-p P` | Sensitivity: ignore the file's draws and upgrade each flagged citation with probability P (0.25 and 0.50 = limits of the combined hand-check interval). File names get the suffix `_p025`, `_p050` |
 | `--workers N` | Parallel fits for the audit run (default 3; use 1 on a weak laptop) |
 | `--seed N` | Random seed for `--audit-p` |
 
@@ -98,7 +98,7 @@ Planned: hip fractures only, per inspection type, per year, per CMS region, with
 
 ## Audit simulation outputs
 
-Written to `ws2_results`, never to the handover folder. With `--audit-p 0.22` the file names get the suffix `_p022` (0.55 gives `_p055`).
+Written to `ws2_results`, never to the handover folder. With `--audit-p 0.25` the file names get the suffix `_p025` (0.5 gives `_p050`). Each draw starts from the fit of today's data; draws whose fit does not converge are left out of the summary with a warning.
 
 - `spread_audit.csv`: one row per draw plus `today` and the rows `summary_mean`, `summary_ci_low_2.5`, `summary_ci_high_97.5`. Columns: state SD, MOR, range of state harm shares (30+ cases), p10/p90, Spearman rank agreement with today, `converged`.
 - `state_leniency_audit.csv`: per state, leniency today vs mean over draws, and ranks.
@@ -110,13 +110,18 @@ The spread shrinks almost by construction (only lenient citations are upgraded).
 
 ```
 python ws2_differences/stars_scenarios.py
+python ws2_differences/stars_scenarios.py --audit-p 0.25
+python ws2_differences/stars_scenarios.py --audit-p 0.5
 ```
 
+Rules from the CMS Technical Users' Guide (September 2026):
+
 - Weighted survey score = 0.75 x cycle 1 + 0.25 x cycle 2/3 (exact in all facilities).
-- Health-inspection stars: ranked within each state by that score; best 10% = 5, next 23.3% each = 4, 3, 2, last 20% = 1. Reproduces the published stars in 93.5% of facilities (99.5% within one star).
-- Audit scenario: a flagged citation D / E / F becomes G / H / I (+16 / +27 / +29 points) times the weight of its survey cycle (cycle 1: 0.75; cycle 2: 0.25 x 2/3; cycle 3: 0.25 x 1/3, an assumption). Revisit points are not changed.
-- Outputs in `ws2_results`: `stars_scenarios_full.csv` (per facility), `stars_scenarios_summary.csv`, `stars_scenarios_log.txt`.
-- Overall stars are rebuilt from health, staffing and QM stars with an approximate rule (86% exact), so treat them as secondary.
+- Health-inspection stars: ranked within each state by that score; best 10% = 5, next 23.3% each = 4, 3, 2, last 20% = 1; homes with an abuse icon are capped at 2 stars. Reproduces the published stars in 95.2% of facilities (100% within one star).
+- Overall stars: health stars plus staffing and quality measure adjustments (+1 for 5 stars, -1 for 1 star, at most +1 if health is 1 star). Matches the published overall stars in 99.0%.
+- Audit scenario: a flagged citation D / E / F becomes G / H / I (+16 / +27 / +29 points) times the weight of its survey: standard survey of cycle 1 = 3/4, cycle 2 = 1/4, older = 0; complaint and other surveys by age at 1 Aug 2026: up to 12 months = 3/4, 13 to 36 months = 1/4, older = 0. Revisit points are not changed.
+- Why not rebuild the score from the citations alone: this matched the published cycle-1 score in only 63% of facilities (`stars_check2.py`).
+- Outputs in `ws2_results`: `stars_scenarios_full.csv` (per facility), `stars_scenarios_summary.csv`, `stars_scenarios_log.txt` (with `_p025` / `_p050` for the sensitivity runs).
 
 ## Notes
 

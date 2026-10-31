@@ -131,14 +131,14 @@ def loglik_by_state(params, X, y, idx, n_states):
     return logsumexp(state_ll + np.log(WEIGHTS)[None, :], axis=1), state_ll
 
 
-def fit(X, y, idx, n_states):
+def fit(X, y, idx, n_states, start=None):
     def neg(params):
         return -loglik_by_state(params, X, y, idx, n_states)[0].sum()
     # start from the plain logistic fit
     import statsmodels.api as sm
     glm = sm.GLM(y, X, family=sm.families.Binomial()).fit()
-    start = np.append(glm.params, np.log(0.5))
-    res = optimize.minimize(neg, start, method="BFGS", options={"gtol": 1e-4, "maxiter": 1000})
+    start0 = np.append(glm.params, np.log(0.5)) if start is None else np.asarray(start, float)   # warm start for audit draws
+    res = optimize.minimize(neg, start0, method="BFGS", options={"gtol": 1e-4, "maxiter": 1000})
     res = optimize.minimize(neg, res.x, method="Nelder-Mead",
                             options={"xatol": 1e-7, "fatol": 1e-9, "maxiter": 4000, "adaptive": True})
     res = optimize.minimize(neg, res.x, method="BFGS", options={"gtol": 1e-3, "maxiter": 1000})
@@ -155,6 +155,10 @@ def fit(X, y, idx, n_states):
     se[keep] = np.sqrt(np.diag(np.linalg.inv(H[np.ix_(keep, keep)])))
     grad_ok = np.abs(optimize.approx_fprime(res.x, neg, 1e-6)).max() < 0.05
     res.success = bool(grad_ok)
+    if start is not None and not res.success:                # warm start did not settle: try the plain start, keep the better fit
+        alt = fit(X, y, idx, n_states)
+        if alt[4] or alt[2] > ll_mixed:
+            return alt
     return res.x, se, ll_mixed, ll_glm, res.success
 
 
@@ -212,11 +216,16 @@ def wilson(k, n, level=0.95):
     return c - h, c + h
 
 
-def run(df, label, drop_len=False, save=True, quiet=False):
+LAST_PARAMS = None                                       # fitted parameters of the last run(), used as warm start for audit draws
+
+
+def run(df, label, drop_len=False, save=True, quiet=False, warm=None):
+    global LAST_PARAMS
     X, names = design(df, drop_len)
     y = df["harm"].to_numpy(float)
     states, idx = _state_index(df)
-    params, se, ll_m, ll_g, ok = fit(X, y, idx, len(states))
+    params, se, ll_m, ll_g, ok = fit(X, y, idx, len(states), start=warm)
+    LAST_PARAMS = params.copy()
     sigma = float(np.exp(params[-1]))
     lr = max(0.0, 2 * (ll_m - ll_g))
     p_lr = 0.5 * stats.chi2.sf(lr, 1)                    # boundary test: half chi-square(1)
@@ -308,11 +317,11 @@ def make_figure(st, which, path):
 # ----------------------------------------------------------------------------- audit simulation (package 3)
 def _audit_draw(args):
     """One draw: flagged citations with up=True are set to harm = 1 (graded G after review), then the G1 model is refitted."""
-    d, df, up, base_scores = args
+    d, df, up, base_scores, warm = args
     d2 = df.copy()
     d2["harm"] = np.where(up, 1, d2["harm"]).astype(int)
     d2.attrs["year_cat"] = df.attrs.get("year_cat", False)
-    st, _, _, summ = run(d2, f"audit draw {d}", save=False, quiet=True)
+    st, _, _, summ = run(d2, f"audit draw {d}", save=False, quiet=True, warm=warm)
     st = st.set_index("state")
     both = base_scores.index.intersection(st.index)
     big = [s_ for s_ in both if base_scores.loc[s_, "n"] >= MIN_CASES]
@@ -347,12 +356,13 @@ def run_audit(args):
     if args.audit_p is not None:                           # sensitivity: new draws with another hit rate p
         rng = np.random.default_rng(args.seed)
         ups = [(is_flagged & (rng.random(len(df)) < args.audit_p)) for _ in draw_cols]
-        tagp = f"_p{str(args.audit_p).replace('.', '')}"
+        tagp = f"_p{int(round(args.audit_p * 100)):03d}"
     else:
         ups = [(m[c] == True).to_numpy() for c in draw_cols]
         tagp = ""
     st0, _, _, summ0 = run(df, "today (no upgrades)", save=False, quiet=True)
     base = st0.set_index("state")[["n", "leniency_score"]]
+    warm = LAST_PARAMS.copy()                              # the fit of today's data is the starting point of every draw
     rows = [{"draw": "today", "n_upgraded": 0, "n_harm_after": int(df["harm"].sum()),
              "state_sd": summ0["sigma_state_logit"], "mor": summ0["median_odds_ratio"],
              "range_low": summ0["model_share_min"], "range_high": summ0["model_share_max"],
@@ -362,7 +372,7 @@ def run_audit(args):
     print(f"Today: state SD {summ0['sigma_state_logit']:.3f}, MOR {summ0['median_odds_ratio']:.2f}, "
           f"range {summ0['model_share_min']:.0%} to {summ0['model_share_max']:.0%}")
     scores = {}
-    jobs = [(c.replace("up_", ""), df, u, base) for c, u in zip(draw_cols, ups)]
+    jobs = [(c.replace("up_", ""), df, u, base, warm) for c, u in zip(draw_cols, ups)]
     done = 0
     print(f"Fitting {len(jobs)} draws ({args.workers} at a time). Each fit takes a few minutes; one line is printed per finished draw.",
           flush=True)
@@ -376,7 +386,13 @@ def run_audit(args):
     if ex:
         ex.shutdown()
     res = pd.DataFrame(rows)
-    dr = res[res.draw != "today"].drop(columns=["draw"]).astype(float)
+    dr_all = res[res.draw != "today"].drop(columns=["draw"]).astype(float)
+    dr = dr_all[dr_all["converged"] == 1]                  # draws whose fit did not converge are left out of the summary
+    n_bad = len(dr_all) - len(dr)
+    if len(dr) == 0:
+        dr = dr_all
+    if n_bad:
+        print(f"WARNING: {n_bad} of {len(dr_all)} draws did not converge and are left out of the summary (see column converged).")
     summary = pd.DataFrame({"draw": ["summary_mean", "summary_ci_low_2.5", "summary_ci_high_97.5"],
                             **{c: [dr[c].mean(), dr[c].quantile(0.025), dr[c].quantile(0.975)] for c in dr.columns}})
     pd.concat([res, summary], ignore_index=True).to_csv(OUT_DIR / f"spread_audit{tagp}.csv", index=False)
@@ -387,6 +403,7 @@ def run_audit(args):
     out["rank_audit_mean"] = out["leniency_audit_mean"].rank()
     out.reset_index().sort_values("leniency_today").to_csv(OUT_DIR / f"state_leniency_audit{tagp}.csv", index=False)
     print(f"\n=== Audit simulation ({len(draw_cols)} draws{'' if args.audit_p is None else f', p = {args.audit_p}'}) ===")
+    print(f"Draws used: {len(dr)} of {len(dr_all)}; largest state SD among them {dr['state_sd'].max():.3f}")
     print(f"State SD: today {summ0['sigma_state_logit']:.3f} -> audit {dr['state_sd'].mean():.3f} "
           f"(95% across draws {dr['state_sd'].quantile(0.025):.3f} to {dr['state_sd'].quantile(0.975):.3f})")
     print(f"MOR: today {summ0['median_odds_ratio']:.2f} -> audit {dr['mor'].mean():.2f}")
