@@ -3,13 +3,61 @@
 Collects WS4 results/policy_results_<tag>.csv and policy_verdicts_<tag>.csv into
 policy_summary_<data>.csv and policy_verdicts_summary_<data>.csv. Nothing is re-estimated.
 
+Also (added 2 Nov 2026, for the report table): the raw share of lenient grades in each policy group,
+descriptive and without controls, so that the odds ratios can be read against the shares. Same rows and
+group definitions as 03_policies.py (load_reports, add_policy_columns, the inspection-frequency thirds in
+freq_thirds_latest.csv): P1 before / after 28 Apr 2025, P2 often / middle / rarely inspected, P3 Democrat /
+other governor in the inspection year. G1 (main) and G2 on the full data; 95% Wilson intervals.
+Output: policy_shares_<data>.csv.
+
     python ws4_policies/04_policy_summary.py --data full
 """
 import argparse
+import importlib.util
+from pathlib import Path
 
 import pandas as pd
+from statsmodels.stats.proportion import proportion_confint
 
 from ws4_common import results_dir
+
+HERE = Path(__file__).resolve().parent
+
+
+def _policies_module():
+    spec = importlib.util.spec_from_file_location("ws4_policies", HERE / "03_policies.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def shares(data):
+    """Raw share of lenient grades per policy group (descriptive, no controls)."""
+    pol = _policies_module()
+    freq = pd.read_csv(results_dir() / "freq_thirds_latest.csv").rename(columns={"third": "freq_third"})
+    groups = ["G1", "G2"] if data == "full" else ["G1"]
+    rows = []
+    for g in groups:
+        d = pol.add_policy_columns(pol.load_reports(data, g, "none"), freq)
+        d["p1_group"] = d["after"].map({0: "before 28 Apr 2025", 1: "after 28 Apr 2025"})
+        d["p3_group"] = d["democrat"].map({1.0: "Democrat governor", 0.0: "other governor"})
+        for policy, col, order in [("P1", "p1_group", ["before 28 Apr 2025", "after 28 Apr 2025"]),
+                                   ("P2", "freq_third", pol.THIRDS),
+                                   ("P3", "p3_group", ["Democrat governor", "other governor"])]:
+            for level in order:
+                s = d[d[col] == level]
+                k, n = int(s["lenient"].sum()), len(s)
+                lo, hi = proportion_confint(k, n, method="wilson") if n else (float("nan"), float("nan"))
+                rows.append({"group": g, "policy": policy, "policy_group": level, "n_citations": n,
+                             "n_homes": s["ccn"].nunique(), "n_states": s["state"].nunique(), "n_lenient": k,
+                             "share_lenient": k / n if n else float("nan"), "ci_low": lo, "ci_high": hi})
+            missing = int(d[col].isna().sum())
+            if missing:
+                print(f"Note: {g} {policy}: {missing} citations without a group (left out)")
+        print(f"{g}: {len(d):,} citations, lenient {d['lenient'].mean():.1%}")
+    out = pd.DataFrame(rows)
+    out.to_csv(results_dir() / f"policy_shares_{data}.csv", index=False)
+    return out
 
 
 def run_label(tag, data):
@@ -51,6 +99,8 @@ def main():
           .round(3).to_string(index=False))
     print(v[["run", "policy", "contrast", "odds_ratio", "ci_low", "ci_high", "p_used", "p_used_is", "verdict"]]
           .round(3).to_string(index=False))
+    sh = shares(args.data)
+    print(sh.round(3).to_string(index=False))
 
 
 if __name__ == "__main__":
