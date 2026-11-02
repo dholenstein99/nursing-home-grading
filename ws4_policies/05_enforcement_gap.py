@@ -3,7 +3,7 @@
 Fines that never happen because the same harm got a mild grade.
 
 Same harm: G1 (fracture caused by a care failure; check G2), inspections inside the fines window
-(in_penalty_window, 19 Aug 2023 to 29 Jul 2026, about 2.94 years).
+(in_penalty_window, 19 Aug 2023 to 29 Jul 2026, about 2.95 years).
   Reference, per state: G1 citations graded G or higher whose inspection had no other harm citation
       (n_harm = 1): fine rate and average fine_total among the fined.
       States with fewer than 10 reference citations use the national rate and average (rate_source).
