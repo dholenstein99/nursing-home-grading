@@ -9,7 +9,10 @@ Calculation of package 5 applied only to the upgraded citations: lenient G1 cita
 whose inspection had no harm citation (the package 5 gap cases), expected fine = state fine rate x average fine
 (same reference rates, national fallback below 10), net of the fines they actually got.
 Interval for the audit: 2.5th to 97.5th percentile across the 200 draws (uncertainty of which cases are upgraded).
-Sensitivity: the audit with p at the ends of its 95% Wilson interval (expected value scales with p).
+Sensitivity: the audit and the wrong upgrades of the minimum grade at hit rates 0.25 and 0.50, the limits of the
+combined interval of both hand checks (20 of 54, Wilson 0.254 to 0.504), as agreed on 30 Oct (change log). The
+draws stay at p = 0.367 (audit_flags); the expected value scales with p. Until 2 Nov the sensitivity rows used the
+Wilson interval of the first hand check alone (11 of 30, 0.219 to 0.545).
 
 Run from the repository root:
     python ws4_policies/06_fines_scenarios.py                     # G1 (the flags are G1 only)
@@ -28,6 +31,7 @@ from ws4_common import config, results_dir
 
 HERE = Path(__file__).resolve().parent
 N_HANDCHECK = 30                                   # flagged cases read by hand (WS1, 13_audit_simulation.py)
+P_RANGE = (0.25, 0.50)                             # combined interval of both hand checks, 20 of 54 (30 Oct)
 
 
 def _gap_module():
@@ -68,7 +72,7 @@ def main():
     upmin = m["up_min"].fillna(False).astype(bool).to_numpy()
     p = float(flags["p"].iloc[0])
     k = round(p * N_HANDCHECK)
-    p_lo, p_hi = wilson(k, N_HANDCHECK)
+    p_lo, p_hi = P_RANGE
 
     Y = gap.YEARS
     total_fines, total_dollars = cases["exp_fines"].sum(), cases["net_dollars"].sum()
@@ -86,14 +90,19 @@ def main():
         row("audit (LM flag + human review)", up.sum(0).mean(), f_draw.mean(), d_draw.mean(),
             np.percentile(d_draw, 2.5) / Y, np.percentile(d_draw, 97.5) / Y,
             f"mean over 200 draws, p = {p:.3f} ({k} of {N_HANDCHECK}); CI across draws"),
-        row("audit, p at lower end of its 95% CI", up.sum(0).mean() * p_lo / p, f_draw.mean() * p_lo / p,
-            d_draw.mean() * p_lo / p, note=f"p = {p_lo:.3f} (Wilson)"),
-        row("audit, p at upper end of its 95% CI", up.sum(0).mean() * p_hi / p, f_draw.mean() * p_hi / p,
-            d_draw.mean() * p_hi / p, note=f"p = {p_hi:.3f} (Wilson)"),
+        row(f"audit, hit rate {p_lo:.2f}", up.sum(0).mean() * p_lo / p, f_draw.mean() * p_lo / p,
+            d_draw.mean() * p_lo / p, note="lower limit of the combined hand-check interval (20 of 54)"),
+        row(f"audit, hit rate {p_hi:.2f}", up.sum(0).mean() * p_hi / p, f_draw.mean() * p_hi / p,
+            d_draw.mean() * p_hi / p, note="upper limit of the combined hand-check interval (20 of 54)"),
         row("minimum grade (all flagged set to G)", int(upmin.sum()), f_min, d_min,
-            note=f"about {1 - p:.0%} of these upgrades wrong by the hand check"),
+            note=f"about {1 - p:.0%} of these upgrades wrong by the hand check "
+                 f"({1 - p_hi:.0%} to {1 - p_lo:.0%} across the combined interval)"),
         row("minimum grade, fines on wrong upgrades", int(upmin.sum()) * (1 - p), f_min * (1 - p),
             d_min * (1 - p), note="share 1 - p of the minimum-grade fines"),
+        row(f"minimum grade, fines on wrong upgrades, hit rate {p_lo:.2f}", int(upmin.sum()) * (1 - p_lo),
+            f_min * (1 - p_lo), d_min * (1 - p_lo), note=f"share {1 - p_lo:.2f} of the minimum-grade fines"),
+        row(f"minimum grade, fines on wrong upgrades, hit rate {p_hi:.2f}", int(upmin.sum()) * (1 - p_hi),
+            f_min * (1 - p_hi), d_min * (1 - p_hi), note=f"share {1 - p_hi:.2f} of the minimum-grade fines"),
     ]
     out = pd.DataFrame(rows)
     path = results_dir() / f"fines_scenarios_{tag}.csv"
