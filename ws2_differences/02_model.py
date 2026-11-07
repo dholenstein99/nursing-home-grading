@@ -60,7 +60,7 @@ WEIGHTS = WEIGHTS / WEIGHTS.sum()
 
 
 # ----------------------------------------------------------------------------- data
-def load_data(which, group="G1", drop_unclear=False, rule_selected=False, period=None, cutoff=None, window=None, states=None):
+def load_data(which, group="G1", drop_unclear=False, rule_selected=False, period=None, cutoff=None, window=None, states=None, hip_only=False):
     cols = ["ccn", "eventid", "tag", "state", "harm", "is_standard", "is_complaint", "len", "year"]
     if which == "test":
         df = load_testset(columns=cols)
@@ -79,6 +79,16 @@ def load_data(which, group="G1", drop_unclear=False, rule_selected=False, period
         if window:                                       # check: only inspections inside [start, end] (e.g. one year around the cutoff)
             d = pd.to_datetime(df["inspection_date"])
             df = df[(d >= pd.Timestamp(window[0])) & (d <= pd.Timestamp(window[1]))]
+        if hip_only:                                     # robustness: only citations whose injury is on the hip (body part from the language model)
+            full = load_handover("analysis_sample")
+            cand = [c for c in full.columns if "body_part" in c.lower()]
+            if not cand:
+                raise SystemExit("No column with 'body_part' in analysis_sample; check COLUMNS.xlsx and tell Claude the column name.")
+            bp = "fact_body_part" if "fact_body_part" in cand else cand[0]
+            print(f"hip-only check: using column '{bp}'; values: {full[bp].value_counts(dropna=False).head(8).to_dict()}")
+            keep = full.loc[full[bp].astype(str).str.lower().str.strip() == "hip", ["ccn", "eventid", "tag"]].drop_duplicates()
+            df = df[cols].merge(keep, on=["ccn", "eventid", "tag"], how="inner")
+            print(f"hip-only check: {len(df)} citations kept")
         df = df[cols]
     if states is not None:                               # P2: only the given states (e.g. one frequency third)
         df = df[df["state"].isin(states)]
@@ -437,6 +447,10 @@ def subset_tag(args):
         lo = "" if args.window[0] == "1900-01-01" else "from" + args.window[0].replace("-", "")
         hi = "" if args.window[1] == "2999-12-31" else "to" + args.window[1].replace("-", "")
         tag += "_win" + lo + hi
+    if getattr(args, "hip_only", False):
+        tag += "_hiponly"
+    if getattr(args, "no_length", False):
+        tag += "_nolength"
     if args.states_file:
         tag += "_" + (args.third if args.third else Path(args.states_file).stem)
     return tag
@@ -501,6 +515,8 @@ def main():
                     help="robustness: drop reports with 'unclear' in the fact columns (full data)")
     ap.add_argument("--rule-selected", action="store_true",
                     help="robustness: only reports kept by the selection rule (selected_by_rule True)")
+    ap.add_argument("--hip-only", action="store_true", help="check: only citations whose injury is on the hip")
+    ap.add_argument("--no-length", action="store_true", help="check: model without log(report length)")
     ap.add_argument("--year-cat", action="store_true",
                     help="robustness: year as categories instead of one linear term")
     ap.add_argument("--period", choices=["before", "after", "both"],
@@ -526,15 +542,15 @@ def main():
     if args.period == "both":
         return run_periods(args)
     # The hand-over files are written only by the main run (G1, all reports).
-    extra = args.no_unclear or args.rule_selected or args.year_cat or bool(args.period) or bool(args.window) or bool(args.states)
+    extra = args.no_unclear or args.rule_selected or args.year_cat or bool(args.period) or bool(args.window) or bool(args.states) or args.hip_only or args.no_length
     main_run = args.data == "test" or (args.group == "G1" and not extra)
     tag = args.data if main_run else (f"{args.data}_{args.group}" + ("_nounclear" if args.no_unclear else "")
                                       + ("_ruleselected" if args.rule_selected else "") + ("_yearcat" if args.year_cat else "")
                                       + period_tag(args.period, args.cutoff) + subset_tag(args))
     df = load_data(args.data, args.group, args.no_unclear, args.rule_selected, args.period, args.cutoff,
-                   args.window, args.states)
+                   args.window, args.states, args.hip_only)
     df.attrs["year_cat"] = args.year_cat
-    st, rep, coef, summary = run(df, f"model ({tag})")
+    st, rep, coef, summary = run(df, f"model ({tag})", drop_len=args.no_length)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     cols = ["state", "n", "harm_share", "ci_low", "ci_high", "leniency_score", "leniency_ci_low",

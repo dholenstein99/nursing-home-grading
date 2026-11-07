@@ -27,6 +27,8 @@ python ws2_differences/02_model.py --data full --group G2
 python ws2_differences/02_model.py --data full --no-unclear
 python ws2_differences/02_model.py --data full --rule-selected
 python ws2_differences/02_model.py --data full --year-cat
+python ws2_differences/02_model.py --data full --hip-only
+python ws2_differences/02_model.py --data full --no-length
 python ws2_differences/02_model.py --data full --period both
 python ws2_differences/02_model.py --data full --period both --cutoff 2024-04-28 --window-end 2025-04-27
 python ws2_differences/02_model.py --data full --period both --window-start 2024-04-28 --window-end 2026-04-27
@@ -84,6 +86,8 @@ Results go to `ws2_results` in the local work folder. Handover files go to the `
 | `--period before/after/both` | WS4 policy P1: fit before / after the cutoff (default 28 Apr 2025). `both` fits both and compares the state SD (test on log(SD)) |
 | `--cutoff DATE` | Cutoff for `--period`. Use 2024-04-28 for the placebo check, together with `--window-end 2025-04-27` so only data before the real guidance is used (version agreed with WS4) |
 | `--window-start`, `--window-end` | Only inspections inside this window; either end can be used alone (e.g. one year before and after: 2024-04-28 to 2026-04-27) |
+| `--hip-only` | Check: only citations whose injury is on the hip (body part from the language model; the script prints the column it uses and how many citations remain). Files get the suffix `_hiponly` |
+| `--no-length` | Check: model without log(report length). Files get the suffix `_nolength` |
 | `--states-file FILE.csv` | Fit the model on the listed states only (column `state`). With `--third X`, keep only rows where column `third` is X. Used for WS4 policy P2 (inspection-frequency thirds) |
 
 | `--audit-file FILE.parquet` | Audit simulation (package 3, G1 only). Upgrades the flagged lenient citations to harm in each draw (`up_001`, `up_002`, ...), refits the model and reports how the state spread changes |
@@ -92,7 +96,7 @@ Results go to `ws2_results` in the local work folder. Handover files go to the `
 | `--workers N` | Parallel fits for the audit run (default 3; use 1 on a weak laptop) |
 | `--seed N` | Random seed for `--audit-p` |
 
-Planned: hip fractures only, per inspection type, per year, per CMS region, without report length.
+Checks added on 7 Nov (as asked by Dominik): hip fractures only, without report length. Not run: per inspection type, per year, per CMS region.
 
 `--period`, `--window-*`, `--states-file`, `--rule-selected` and `--group G2` can be combined. All of them write tables and a figure only, never hand-over files. State intervals for the SD and MOR use the model's own SE of log(SD).
 
